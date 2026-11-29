@@ -410,42 +410,65 @@ default_year_index = years_list.index(current_year_val) if current_year_val in y
 default_month_index = months_list_de.index(current_month_de)
 
 
+@st.cache_data(ttl=120)
+def load_all_city_places():
+  """جلب كل روابط المدن والأماكن دفعة واحدة مع كاش سريع."""
+  try:
+    res = supabase.table("city_places").select("city, place").execute()
+    return res.data if res.data else []
+  except Exception:
+    return []
+
+
 def get_places_by_city(city_name):
-  """جلب الأماكن المرتبطة بمدينة محددة فقط."""
+  """جلب الأماكن المرتبطة بمدينة معينة بسرعة من الكاش."""
   if not city_name:
     return []
-  clean_c = str(city_name).strip()
-  try:
-    res = supabase.table("city_places").select("place").eq("city", clean_c).execute()
-    if res.data:
-      places = sorted({str(r["place"]).strip() for r in res.data if r.get("place")})
-      return places
-  except Exception:
-    pass
-  return []
+  clean_c = str(city_name).strip().lower()
+  rows = load_all_city_places()
+  return sorted({
+      str(r["place"]).strip()
+      for r in rows
+      if str(r.get("city") or "").strip().lower() == clean_c and r.get("place")
+  })
+
+
+def get_cities_by_place(place_name):
+  """جلب المدن المرتبطة بمكان معين بسرعة من الكاش."""
+  if not place_name:
+    return []
+  clean_p = str(place_name).strip().lower()
+  rows = load_all_city_places()
+  return [
+      str(r["city"]).strip()
+      for r in rows
+      if str(r.get("place") or "").strip().lower() == clean_p and r.get("city")
+  ]
 
 
 def assign_place_to_cities(place_name, target_cities):
-  """ربط مكان معين بمدينة واحدة أو عدة مدن (للأماكن المشتركة)."""
+  """ربط مكان بعدة مدن دفعة واحدة."""
   clean_p = str(place_name or "").strip()
-  if not clean_p or not target_cities:
+  clean_list = sorted({str(c).strip() for c in (target_cities or []) if str(c).strip()})
+  if not clean_p or not clean_list:
     return
-  for c in target_cities:
-    clean_c = str(c).strip()
-    if clean_c:
-      try:
-        supabase.table("city_places").upsert(
-            {"city": clean_c, "place": clean_p},
-            on_conflict="city,place",
-        ).execute()
-      except Exception:
-        pass
-
-
-def remove_place_from_city(place_name, city_name):
-  """إلغاء ربط مكان بمدينة محددة."""
   try:
-    supabase.table("city_places").delete().eq("city", str(city_name).strip()).eq("place", str(place_name).strip()).execute()
+    payload = [{"city": c, "place": clean_p} for c in clean_list]
+    supabase.table("city_places").upsert(payload, on_conflict="city,place").execute()
+    load_all_city_places.clear()
+  except Exception:
+    pass
+
+
+def remove_place_from_cities(place_name, cities_to_remove):
+  """إلغاء ربط مكان من عدة مدن دفعة واحدة."""
+  clean_p = str(place_name or "").strip()
+  clean_list = [str(c).strip() for c in (cities_to_remove or []) if str(c).strip()]
+  if not clean_p or not clean_list:
+    return
+  try:
+    supabase.table("city_places").delete().eq("place", clean_p).in_("city", clean_list).execute()
+    load_all_city_places.clear()
   except Exception:
     pass
 
@@ -1660,8 +1683,7 @@ elif page == t["p3"]:
         if len(places_list) > 1:
           places_list.remove(place_to_delete)
           save_places(places_list)
-          for c_item in cities_list:
-            remove_place_from_city(place_to_delete, c_item)
+          remove_place_from_cities(place_to_delete, cities_list)
           st.cache_data.clear()
           st.success(t["success_msg"])
           st.rerun()
@@ -1669,7 +1691,7 @@ elif page == t["p3"]:
           st.warning("Es muss mindestens ein Ort bleiben.")
 
   # ==========================================================
-  # 📍 ربط الأماكن الحالية بالمدن والأماكن المشتركة
+  # 📍 ربط الأماكن الحالية بالمدن والأماكن المشتركة (سريع جداً)
   # ==========================================================
   st.markdown("---")
   st.subheader("📍 ربط الأماكن بالمدن (Orte den Städten zuordnen)")
@@ -1682,14 +1704,7 @@ elif page == t["p3"]:
         key="p3_link_place_select",
     )
   with c_cty:
-    linked_now = []
-    if target_place:
-      try:
-        res_ln = supabase.table("city_places").select("city").eq("place", target_place.strip()).execute()
-        if res_ln.data:
-          linked_now = [r["city"] for r in res_ln.data if r.get("city") in cities_list]
-      except Exception:
-        linked_now = []
+    linked_now = [c for c in get_cities_by_place(target_place) if c in cities_list] if target_place else []
 
     selected_cities_for_place = st.multiselect(
         "المدن المرتبطة بهذا المكان:",
@@ -1704,10 +1719,11 @@ elif page == t["p3"]:
       if not target_place:
         st.warning("اختر المكان أولاً.")
       else:
-        for old_c in linked_now:
-          if old_c not in selected_cities_for_place:
-            remove_place_from_city(target_place, old_c)
-        assign_place_to_cities(target_place, selected_cities_for_place)
+        removed_cities = [old_c for old_c in linked_now if old_c not in selected_cities_for_place]
+        if removed_cities:
+          remove_place_from_cities(target_place, removed_cities)
+        if selected_cities_for_place:
+          assign_place_to_cities(target_place, selected_cities_for_place)
         st.success("✅ تم حفظ ربط المكان بالمدن المختارة!")
         st.rerun()
   with b_all_c:
