@@ -871,58 +871,96 @@ def generate_tickets_pdf(month_str, year_val, df, total_hours):
 
 def generate_dynamic_combo_pdf(emp_name, city_name, month_str, year_val, dyn_df, total_hours):
   buffer = io.BytesIO()
-  doc = SimpleDocTemplate(buffer, pagesize=landscape(A4), rightMargin=20, leftMargin=20, topMargin=25, bottomMargin=25)
+  doc = SimpleDocTemplate(
+      buffer,
+      pagesize=landscape(A4),
+      rightMargin=18,
+      leftMargin=18,
+      topMargin=22,
+      bottomMargin=22,
+  )
   elements = []
   styles = getSampleStyleSheet()
   title_style = ParagraphStyle(
-      'DynComboTitle',
+      'DynComboCompactTitle',
       parent=styles['Heading1'],
       fontSize=13,
       leading=16,
-      textColor=colors.HexColor("#111111")
+      textColor=colors.HexColor("#111111"),
   )
 
   elements.append(Paragraph("<b>CLEAN & CARE GmbH - Kombi-Stundenübersicht (Orte & Züge)</b>", title_style))
   elements.append(Paragraph("Am Messezentrum 6, 5020 Salzburg", styles['Normal']))
-  elements.append(Spacer(1, 10))
+  elements.append(Spacer(1, 8))
   elements.append(
       Paragraph(
           f"<b>Mitarbeiter:</b> {emp_name} &nbsp;&nbsp;&nbsp; <b>Stadt:</b> {city_name} &nbsp;&nbsp;&nbsp; <b>Monat:</b> {month_str} {year_val}",
-          styles['Normal']
+          styles['Normal'],
       )
   )
-  elements.append(Spacer(1, 12))
+  elements.append(Spacer(1, 10))
 
-  cols = list(dyn_df.columns)
+  cols = list(dyn_df.columns) if dyn_df is not None and not dyn_df.empty else ["Datum", "Wochentag", "Gesamt"]
   table_data = [cols]
-  for _, r in dyn_df.iterrows():
-    row_vals = []
-    for c in cols:
-      val = r.get(c, "")
-      s_val = "" if pd.isna(val) else str(val).strip()
-      if s_val.lower() in ("nan", "none", "0", "0.0", "0.00"):
-        s_val = ""
-      row_vals.append(s_val)
-    table_data.append(row_vals)
 
-  sum_row = ["Gesamt:"] + [""] * (max(0, len(cols) - 2)) + [f"{total_hours:.2f} St."]
+  if dyn_df is not None and not dyn_df.empty:
+    for _, r in dyn_df.iterrows():
+      row_vals = []
+      for c in cols:
+        val = r.get(c, "")
+        if pd.isna(val) or str(val).strip() == "":
+          row_vals.append("")
+        elif str(c).startswith("Hrs") or str(c) == "Gesamt":
+          num_v = pd.to_numeric(val, errors="coerce")
+          if pd.isna(num_v) or float(num_v) <= 0:
+            row_vals.append("")
+          else:
+            row_vals.append(f"{float(num_v):.2f}")
+        else:
+          s_val = str(val).strip()
+          if s_val.lower() in ("nan", "none"):
+            s_val = ""
+          row_vals.append(s_val)
+      table_data.append(row_vals)
+
+  sum_row = [""] * len(cols)
+  if len(cols) >= 1:
+    sum_row[0] = "Gesamt:"
+  if len(cols) >= 2:
+    sum_row[-1] = f"{float(total_hours or 0.0):.2f} St."
   table_data.append(sum_row)
 
-  avail_w = landscape(A4)[0] - 40
-  col_w = max(45, avail_w / max(1, len(cols)))
+  avail_w = landscape(A4)[0] - 36
+  col_w = max(42, avail_w / max(1, len(cols)))
   t_pdf = Table(table_data, colWidths=[col_w] * len(cols))
   t_pdf.setStyle(TableStyle([
       ('BACKGROUND', (0, 0), (-1, 0), colors.HexColor("#e0e0e0")),
       ('ALIGN', (0, 0), (-1, -1), 'CENTER'),
       ('FONTNAME', (0, 0), (-1, 0), 'Helvetica-Bold'),
-      ('FONTSIZE', (0, 0), (-1, -1), 7.5),
-      ('BOTTOMPADDING', (0, 0), (-1, 0), 5),
+      ('FONTSIZE', (0, 0), (-1, -1), 7),
+      ('BOTTOMPADDING', (0, 0), (-1, 0), 4),
+      ('TOPPADDING', (0, 0), (-1, -1), 3),
       ('GRID', (0, 0), (-1, -2), 0.5, colors.HexColor("#666666")),
       ('BACKGROUND', (0, -1), (-1, -1), colors.HexColor("#f0f0f0")),
       ('FONTNAME', (0, -1), (-1, -1), 'Helvetica-Bold'),
       ('GRID', (0, -1), (-1, -1), 1, colors.HexColor("#000000")),
   ]))
   elements.append(t_pdf)
+
+  elements.append(Spacer(1, 18))
+  signature_data = [
+      ["________________________________________", "________________________________________"],
+      ["Unterschrift Arbeitnehmer", "Unterschrift Arbeitgeber / GF"],
+      ["Datum: ___________________", "Datum: ___________________"],
+  ]
+  t_sig = Table(signature_data, colWidths=[260, 260])
+  t_sig.setStyle(TableStyle([
+      ('ALIGN', (0, 0), (-1, -1), 'LEFT'),
+      ('FONTNAME', (0, 0), (-1, -1), 'Helvetica'),
+      ('FONTSIZE', (0, 0), (-1, -1), 8.5),
+      ('BOTTOMPADDING', (0, 0), (-1, -1), 3),
+  ]))
+  elements.append(t_sig)
 
   doc.build(elements)
   buffer.seek(0)
@@ -2672,7 +2710,7 @@ elif page == t["p11"]:
     except Exception:
       tr_df = pd.DataFrame()
 
-    # تجميع إدخالات كل يوم: (اسم المكان أو رقم القطار، صافي الساعات)
+    # تجميع إدخالات كل يوم: (اسم المكان أو رقم القطار أو فارغ ""، صافي الساعات)
     day_entries = {d: [] for d in range(1, days_cnt + 1)}
     all_worked_labels = []
     seen_labels = set()
@@ -2685,13 +2723,14 @@ elif page == t["p11"]:
           continue
         if 1 <= d_num <= days_cnt:
           for i in range(1, 5):
-            loc_name = str(r.get(f"Ort {i}", "") or "").strip()
-            if not loc_name or loc_name.lower() in ("nan", "none"):
-              continue
             hrs_v = _calc_net_hrs(r.get(f"Beginn {i}", ""), r.get(f"Ende {i}", ""), r.get(f"Pause {i}", ""))
+            if hrs_v <= 0:
+              hrs_v = float(pd.to_numeric(r.get(f"Hrs{i}", r.get(f"Hrs {i}", 0.0)), errors="coerce") or 0.0)
             if hrs_v > 0:
-              day_entries[d_num].append((loc_name, hrs_v))
-              if loc_name not in seen_labels:
+              raw_loc = str(r.get(f"Ort {i}", "") or "").strip()
+              loc_name = raw_loc if raw_loc and raw_loc.lower() not in ("nan", "none") else ""
+              day_entries[d_num].append((loc_name, round(hrs_v, 2)))
+              if loc_name and loc_name not in seen_labels:
                 seen_labels.add(loc_name)
                 all_worked_labels.append(loc_name)
 
@@ -2710,20 +2749,19 @@ elif page == t["p11"]:
               day_train_sum += hrs_t
               if not zug_label:
                 z_raw = str(r.get(f"Zug {i}", "") or "").strip()
-                zug_label = z_raw if z_raw and z_raw.lower() not in ("nan", "none") else f"Zug {i}"
+                zug_label = z_raw if z_raw and z_raw.lower() not in ("nan", "none") else ""
           if day_train_sum == 0.0 and "Gesamtstunden" in tr_df.columns:
             g_val = float(pd.to_numeric(r.get("Gesamtstunden", 0.0), errors="coerce") or 0.0)
             if g_val > 0:
               day_train_sum = g_val
-              zug_label = zug_label or "Zug"
-          if day_train_sum > 0 and zug_label:
+          if day_train_sum > 0:
             day_train_sum = round(day_train_sum, 2)
             day_entries[d_num].append((zug_label, day_train_sum))
-            if zug_label not in seen_labels:
+            if zug_label and zug_label not in seen_labels:
               seen_labels.add(zug_label)
               all_worked_labels.append(zug_label)
 
-    # أقصى عدد أماكن/قطارات في يوم واحد لتحديد عدد الأعمدة بالعرض فقط
+    # أقصى عدد إدخالات في يوم واحد لتحديد عدد الأعمدة بالعرض فقط
     max_slots = max((len(v) for v in day_entries.values()), default=0)
 
     table_rows = []
