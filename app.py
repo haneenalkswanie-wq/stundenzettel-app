@@ -871,36 +871,43 @@ def generate_tickets_pdf(month_str, year_val, df, total_hours):
 
 def generate_dynamic_combo_pdf(emp_name, city_name, month_str, year_val, dyn_df, total_hours):
   buffer = io.BytesIO()
+  page_w, page_h = landscape(A4)
+  top_m, bot_m, left_m, right_m = 14, 14, 14, 14
+
   doc = SimpleDocTemplate(
       buffer,
       pagesize=landscape(A4),
-      rightMargin=18,
-      leftMargin=18,
-      topMargin=22,
-      bottomMargin=22,
+      rightMargin=right_m,
+      leftMargin=left_m,
+      topMargin=top_m,
+      bottomMargin=bot_m,
   )
   elements = []
   styles = getSampleStyleSheet()
-  title_style = ParagraphStyle(
-      'DynComboCompactTitle',
+
+  company_style = ParagraphStyle(
+      'CompanyOnlyHeader',
       parent=styles['Heading1'],
-      fontSize=13,
-      leading=16,
+      fontSize=12,
+      leading=14,
       textColor=colors.HexColor("#111111"),
   )
 
-  elements.append(Paragraph("<b>CLEAN & CARE GmbH - Kombi-Stundenübersicht (Orte & Züge)</b>", title_style))
-  elements.append(Paragraph("Am Messezentrum 6, 5020 Salzburg", styles['Normal']))
-  elements.append(Spacer(1, 8))
+  elements.append(Paragraph("<b>CLEAN &amp; CARE GmbH</b>", company_style))
+  elements.append(Spacer(1, 4))
   elements.append(
       Paragraph(
-          f"<b>Mitarbeiter:</b> {emp_name} &nbsp;&nbsp;&nbsp; <b>Stadt:</b> {city_name} &nbsp;&nbsp;&nbsp; <b>Monat:</b> {month_str} {year_val}",
+          f"<b>Mitarbeiter:</b> {emp_name} &nbsp;&nbsp;&nbsp; <b>Stadt:</b> {city_name} &nbsp;&nbsp;&nbsp; <b>Monat:</b> {month_str} {int(year_val)}",
           styles['Normal'],
       )
   )
-  elements.append(Spacer(1, 10))
+  elements.append(Spacer(1, 6))
 
-  cols = list(dyn_df.columns) if dyn_df is not None and not dyn_df.empty else ["Datum", "Wochentag", "Gesamt"]
+  raw_cols = list(dyn_df.columns) if dyn_df is not None and not dyn_df.empty else ["Datum", "Gesamt"]
+  cols = [c for c in raw_cols if str(c).strip().lower() != "wochentag"]
+  if not cols:
+    cols = ["Datum", "Gesamt"]
+
   table_data = [cols]
 
   if dyn_df is not None and not dyn_df.empty:
@@ -924,43 +931,38 @@ def generate_dynamic_combo_pdf(emp_name, city_name, month_str, year_val, dyn_df,
       table_data.append(row_vals)
 
   sum_row = [""] * len(cols)
-  if len(cols) >= 1:
-    sum_row[0] = "Gesamt:"
+  sum_row[0] = "Gesamt:"
   if len(cols) >= 2:
     sum_row[-1] = f"{float(total_hours or 0.0):.2f} St."
   table_data.append(sum_row)
 
-  avail_w = landscape(A4)[0] - 36
-  col_w = max(42, avail_w / max(1, len(cols)))
-  t_pdf = Table(table_data, colWidths=[col_w] * len(cols))
+  avail_w = page_w - left_m - right_m
+  col_w = max(36, avail_w / max(1, len(cols)))
+
+  # حساب ارتفاع الصف لضمان احتواء الجدول كاملاً في صفحة واحدة
+  header_and_meta_h = 44
+  avail_table_h = max(200, page_h - top_m - bot_m - header_and_meta_h)
+  total_rows_cnt = max(1, len(table_data))
+  row_h = min(16.5, max(10.5, avail_table_h / total_rows_cnt))
+  font_sz = 6.5 if len(cols) > 10 else 7.5
+
+  t_pdf = Table(table_data, colWidths=[col_w] * len(cols), rowHeights=[row_h] * total_rows_cnt)
   t_pdf.setStyle(TableStyle([
       ('BACKGROUND', (0, 0), (-1, 0), colors.HexColor("#e0e0e0")),
       ('ALIGN', (0, 0), (-1, -1), 'CENTER'),
+      ('VALIGN', (0, 0), (-1, -1), 'MIDDLE'),
       ('FONTNAME', (0, 0), (-1, 0), 'Helvetica-Bold'),
-      ('FONTSIZE', (0, 0), (-1, -1), 7),
-      ('BOTTOMPADDING', (0, 0), (-1, 0), 4),
-      ('TOPPADDING', (0, 0), (-1, -1), 3),
+      ('FONTSIZE', (0, 0), (-1, -1), font_sz),
+      ('LEFTPADDING', (0, 0), (-1, -1), 2),
+      ('RIGHTPADDING', (0, 0), (-1, -1), 2),
+      ('TOPPADDING', (0, 0), (-1, -1), 1),
+      ('BOTTOMPADDING', (0, 0), (-1, -1), 1),
       ('GRID', (0, 0), (-1, -2), 0.5, colors.HexColor("#666666")),
       ('BACKGROUND', (0, -1), (-1, -1), colors.HexColor("#f0f0f0")),
       ('FONTNAME', (0, -1), (-1, -1), 'Helvetica-Bold'),
       ('GRID', (0, -1), (-1, -1), 1, colors.HexColor("#000000")),
   ]))
   elements.append(t_pdf)
-
-  elements.append(Spacer(1, 18))
-  signature_data = [
-      ["________________________________________", "________________________________________"],
-      ["Unterschrift Arbeitnehmer", "Unterschrift Arbeitgeber / GF"],
-      ["Datum: ___________________", "Datum: ___________________"],
-  ]
-  t_sig = Table(signature_data, colWidths=[260, 260])
-  t_sig.setStyle(TableStyle([
-      ('ALIGN', (0, 0), (-1, -1), 'LEFT'),
-      ('FONTNAME', (0, 0), (-1, -1), 'Helvetica'),
-      ('FONTSIZE', (0, 0), (-1, -1), 8.5),
-      ('BOTTOMPADDING', (0, 0), (-1, -1), 3),
-  ]))
-  elements.append(t_sig)
 
   doc.build(elements)
   buffer.seek(0)
