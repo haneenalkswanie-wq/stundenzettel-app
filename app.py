@@ -430,6 +430,7 @@ if not is_arabic:
         "p8": "🚆 Zug-Fahrten (Züge)",
         "p9": "📦 Lager & Material",
         "p10": "👕 Arbeitskleidung",
+             "p11": "📊 Gesamtübersicht Mitarbeiter",
         "emp_label": "Mitarbeiter wählen:",
         "month_label": "Monat auswählen:",
         "year_label": "Jahr auswählen:",
@@ -458,10 +459,9 @@ else:
         "p6": "📅 ملخص الأشهر (Monatsübersicht)",
         "p7": "🎫 تذاكر المهام (Einsatz-Tickets)",
         "p8": "🚆 جدول القطارات (Zug-Fahrten)",
-        "p7": "🎫 Einsatz-Tickets",
-        "p8": "🚆 Zug-Fahrten (Züge)",
         "p9": "📦 Lager & Material",
         "p10": "👕 Arbeitskleidung",
+        "p11": "📊 Gesamtübersicht Mitarbeiter",
         "emp_label": "Mitarbeiter wählen:",
         "month_label": "Monat auswählen:",
         "year_label": "Jahr auswählen:",
@@ -493,6 +493,7 @@ page = st.sidebar.radio(
         t["p8"],
         t["p9"],
         t["p10"],
+        t["p11"],
     ],
 )
 
@@ -867,6 +868,66 @@ def generate_tickets_pdf(month_str, year_val, df, total_hours):
   doc.build(elements)
   buffer.seek(0)
   return buffer.getvalue()
+
+def generate_dynamic_combo_pdf(emp_name, city_name, month_str, year_val, dyn_df, total_hours):
+  buffer = io.BytesIO()
+  doc = SimpleDocTemplate(buffer, pagesize=landscape(A4), rightMargin=20, leftMargin=20, topMargin=25, bottomMargin=25)
+  elements = []
+  styles = getSampleStyleSheet()
+  title_style = ParagraphStyle(
+      'DynComboTitle',
+      parent=styles['Heading1'],
+      fontSize=13,
+      leading=16,
+      textColor=colors.HexColor("#111111")
+  )
+
+  elements.append(Paragraph("<b>CLEAN & CARE GmbH - Kombi-Stundenübersicht (Orte & Züge)</b>", title_style))
+  elements.append(Paragraph("Am Messezentrum 6, 5020 Salzburg", styles['Normal']))
+  elements.append(Spacer(1, 10))
+  elements.append(
+      Paragraph(
+          f"<b>Mitarbeiter:</b> {emp_name} &nbsp;&nbsp;&nbsp; <b>Stadt:</b> {city_name} &nbsp;&nbsp;&nbsp; <b>Monat:</b> {month_str} {year_val}",
+          styles['Normal']
+      )
+  )
+  elements.append(Spacer(1, 12))
+
+  cols = list(dyn_df.columns)
+  table_data = [cols]
+  for _, r in dyn_df.iterrows():
+    row_vals = []
+    for c in cols:
+      val = r.get(c, "")
+      s_val = "" if pd.isna(val) else str(val).strip()
+      if s_val.lower() in ("nan", "none", "0", "0.0", "0.00"):
+        s_val = ""
+      row_vals.append(s_val)
+    table_data.append(row_vals)
+
+  sum_row = ["Gesamt:"] + [""] * (max(0, len(cols) - 2)) + [f"{total_hours:.2f} St."]
+  table_data.append(sum_row)
+
+  avail_w = landscape(A4)[0] - 40
+  col_w = max(45, avail_w / max(1, len(cols)))
+  t_pdf = Table(table_data, colWidths=[col_w] * len(cols))
+  t_pdf.setStyle(TableStyle([
+      ('BACKGROUND', (0, 0), (-1, 0), colors.HexColor("#e0e0e0")),
+      ('ALIGN', (0, 0), (-1, -1), 'CENTER'),
+      ('FONTNAME', (0, 0), (-1, 0), 'Helvetica-Bold'),
+      ('FONTSIZE', (0, 0), (-1, -1), 7.5),
+      ('BOTTOMPADDING', (0, 0), (-1, 0), 5),
+      ('GRID', (0, 0), (-1, -2), 0.5, colors.HexColor("#666666")),
+      ('BACKGROUND', (0, -1), (-1, -1), colors.HexColor("#f0f0f0")),
+      ('FONTNAME', (0, -1), (-1, -1), 'Helvetica-Bold'),
+      ('GRID', (0, -1), (-1, -1), 1, colors.HexColor("#000000")),
+  ]))
+  elements.append(t_pdf)
+
+  doc.build(elements)
+  buffer.seek(0)
+  return buffer.getvalue()
+
 
 
 # ---------------------------------------------------------
@@ -2508,3 +2569,221 @@ elif page == t["p10"]:
         st.dataframe(emp_c_df, use_container_width=True, hide_index=True)
       else:
         st.info("Dieser Mitarbeiter hat noch keine Arbeitskleidung erhalten.")
+
+
+
+#----------------------------------------------------------
+#----------------------------------------------------------
+#----------------------------------------------------------
+
+elif page == t["p11"]:
+  import calendar
+
+  st.title(t["p11"])
+  st.markdown("**Am Messezentrum 6, 5020 Salzburg**")
+
+  cities_list = load_cities()
+  col_c, col_m, col_y = st.columns(3)
+  with col_c:
+    sel_city = st.selectbox(t["city_label"], cities_list, key="p11_city_select")
+  with col_m:
+    sel_month = st.selectbox(t["month_label"], months_list_de, index=default_month_index, key="p11_month_select")
+  with col_y:
+    sel_year = st.selectbox(t["year_label"], years_list, index=default_year_index, key="p11_year_select")
+
+  city_emps = get_employees_by_city(sel_city)
+  sel_emp = (
+      st.selectbox(t["emp_label"], city_emps, key="p11_emp_select")
+      if city_emps
+      else st.warning("Keine Mitarbeiter in dieser Stadt")
+  )
+
+  if city_emps and sel_emp:
+    clean_emp = str(sel_emp).strip()
+    year_int = int(sel_year)
+    month_idx = months_list_de.index(sel_month) + 1 if sel_month in months_list_de else 1
+    days_cnt = calendar.monthrange(year_int, month_idx)[1]
+
+    st.subheader(f"{clean_emp} ({sel_month} {year_int})")
+
+    def _parse_hrs_pair(start_s, end_s, pause_s=""):
+      s1 = str(start_s or "").strip()
+      s2 = str(end_s or "").strip()
+      if not s1 or not s2 or s1.lower() in ("nan", "none") or s2.lower() in ("nan", "none"):
+        return 0.0, ""
+      for fmt in ("%H:%M", "%H.%M", "%H"):
+        try:
+          t_start = datetime.strptime(s1.replace(".", ":"), fmt)
+          t_end = datetime.strptime(s2.replace(".", ":"), fmt)
+          if t_end < t_start:
+            t_end += timedelta(days=1)
+          gross = (t_end - t_start).total_seconds() / 3600.0
+          if gross > 0:
+            p_val = 0.0
+            p_txt = str(pause_s or "").strip()
+            if p_txt and p_txt.lower() not in ("nan", "none", ""):
+              try:
+                p_val = float(p_txt.replace(",", "."))
+              except Exception:
+                p_val = 0.0
+            net = round(max(0.0, gross - p_val), 2)
+            return net, f"{s1} - {s2}"
+          break
+        except Exception:
+          continue
+      return 0.0, ""
+
+    # قراءة الساعات اليومية للعامل
+    dh_df = pd.DataFrame()
+    try:
+      res_dh = (
+          supabase.table("daily_hours")
+          .select("content")
+          .eq("emp", clean_emp)
+          .eq("month", sel_month)
+          .eq("year", year_int)
+          .limit(1)
+          .execute()
+      )
+      if res_dh.data and res_dh.data[0].get("content"):
+        raw_dh = res_dh.data[0]["content"]
+        parsed_dh = json.loads(raw_dh) if isinstance(raw_dh, str) else raw_dh
+        dh_df = pd.DataFrame(parsed_dh)
+    except Exception:
+      dh_df = pd.DataFrame()
+
+    # قراءة بيانات القطارات للعامل
+    tr_df = pd.DataFrame()
+    try:
+      res_tr = (
+          supabase.table("trains_data")
+          .select("content")
+          .eq("emp", clean_emp)
+          .eq("month", sel_month)
+          .eq("year", year_int)
+          .limit(1)
+          .execute()
+      )
+      if res_tr.data and res_tr.data[0].get("content"):
+        raw_tr = res_tr.data[0]["content"]
+        parsed_tr = json.loads(raw_tr) if isinstance(raw_tr, str) else raw_tr
+        tr_df = pd.DataFrame(parsed_tr)
+    except Exception:
+      tr_df = pd.DataFrame()
+
+    # استخراج الأماكن والقطارات التي اشتغلها العامل فعلاً خلال الشهر
+    worked_items = []
+    seen_items = set()
+
+    if not dh_df.empty:
+      for _, r in dh_df.iterrows():
+        for i in range(1, 5):
+          loc_name = str(r.get(f"Ort {i}", "") or "").strip()
+          if loc_name and loc_name.lower() not in ("nan", "none"):
+            hrs_v, _ = _parse_hrs_pair(r.get(f"Beginn {i}", ""), r.get(f"Ende {i}", ""), r.get(f"Pause {i}", ""))
+            if hrs_v > 0 and loc_name not in seen_items:
+              seen_items.add(loc_name)
+              worked_items.append(loc_name)
+
+    has_any_train = False
+    if not tr_df.empty:
+      for _, r in tr_df.iterrows():
+        for i in range(1, 6):
+          hrs_t, _ = _parse_hrs_pair(r.get(f"Von {i}", ""), r.get(f"Bis {i}", ""), "")
+          if hrs_t > 0:
+            has_any_train = True
+            break
+        if has_any_train:
+          break
+      if not has_any_train and "Gesamtstunden" in tr_df.columns:
+        if float(pd.to_numeric(tr_df["Gesamtstunden"], errors="coerce").fillna(0.0).sum()) > 0:
+          has_any_train = True
+
+    if has_any_train and "Züge (Gesamt)" not in seen_items:
+      seen_items.add("Züge (Gesamt)")
+      worked_items.append("Züge (Gesamt)")
+
+    # بناء الجدول الديناميكي حسب عدد الأماكن/البنود التي اشتغلها العامل فقط
+    rows_out = []
+    grand_total = 0.0
+
+    for d in range(1, days_cnt + 1):
+      row_dict = {"Tag": str(d)}
+      day_net_sum = 0.0
+
+      # جمع إدخالات اليوم من الساعات اليومية حسب المكان
+      day_place_times = {}
+      day_place_hrs = {}
+      if not dh_df.empty:
+        for _, r in dh_df.iterrows():
+          if str(r.get("Datum", "")).strip() == str(d):
+            for i in range(1, 5):
+              loc_name = str(r.get(f"Ort {i}", "") or "").strip()
+              if loc_name in worked_items:
+                hrs_v, time_rng = _parse_hrs_pair(r.get(f"Beginn {i}", ""), r.get(f"Ende {i}", ""), r.get(f"Pause {i}", ""))
+                if hrs_v > 0:
+                  day_place_hrs[loc_name] = round(day_place_hrs.get(loc_name, 0.0) + hrs_v, 2)
+                  if time_rng:
+                    prev_t = day_place_times.get(loc_name, "")
+                    day_place_times[loc_name] = f"{prev_t}, {time_rng}" if prev_t else time_rng
+
+      # جمع إدخالات اليوم من القطارات
+      day_train_times = []
+      day_train_hrs = 0.0
+      if has_any_train and not tr_df.empty:
+        for _, r in tr_df.iterrows():
+          if str(r.get("Datum", "")).strip() == str(d):
+            for i in range(1, 6):
+              hrs_t, rng_t = _parse_hrs_pair(r.get(f"Von {i}", ""), r.get(f"Bis {i}", ""), "")
+              if hrs_t > 0:
+                day_train_hrs += hrs_t
+                if rng_t:
+                  day_train_times.append(rng_t)
+            if day_train_hrs == 0.0 and "Gesamtstunden" in tr_df.columns:
+              g_val = float(pd.to_numeric(r.get("Gesamtstunden", 0.0), errors="coerce") or 0.0)
+              if g_val > 0:
+                day_train_hrs += g_val
+
+      for item_name in worked_items:
+        if item_name == "Züge (Gesamt)":
+          t_round = round(day_train_hrs, 2)
+          time_str = " / ".join(day_train_times) if day_train_times else ""
+          row_dict[f"{item_name} (Von-Bis)"] = time_str
+          row_dict[f"{item_name} (Std.)"] = f"{t_round:.2f}" if t_round > 0 else ""
+          day_net_sum += t_round
+        else:
+          p_round = day_place_hrs.get(item_name, 0.0)
+          p_time = day_place_times.get(item_name, "")
+          row_dict[f"{item_name} (Von-Bis)"] = p_time
+          row_dict[f"{item_name} (Std.)"] = f"{p_round:.2f}" if p_round > 0 else ""
+          day_net_sum += p_round
+
+      day_net_sum = round(day_net_sum, 2)
+      grand_total += day_net_sum
+      row_dict["Netto-Summe"] = f"{day_net_sum:.2f}" if day_net_sum > 0 else ""
+      rows_out.append(row_dict)
+
+    grand_total = round(grand_total, 2)
+
+    if worked_items:
+      final_dyn_df = pd.DataFrame(rows_out)
+      st.dataframe(final_dyn_df, use_container_width=True, hide_index=True)
+    else:
+      final_dyn_df = pd.DataFrame(columns=["Tag", "Netto-Summe"])
+      st.info("لا توجد ساعات مسجلة لهذا العامل في الساعات اليومية أو القطارات لهذا الشهر.")
+
+    st.markdown("---")
+    c_pdf, c_sum = st.columns([2, 1])
+    with c_pdf:
+      pdf_bytes = generate_dynamic_combo_pdf(clean_emp, sel_city, sel_month, year_int, final_dyn_df, grand_total)
+      st.download_button(
+          label=t["pdf_btn"],
+          data=pdf_bytes,
+          file_name=f"Kombi_{clean_emp}_{sel_month}_{year_int}.pdf",
+          mime="application/pdf",
+          key="p11_pdf_download_btn",
+      )
+    with c_sum:
+      st.metric(t["sum_label"], f"{grand_total:.2f} St.")
+
+
