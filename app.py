@@ -446,14 +446,41 @@ def get_cities_by_place(place_name):
   ]
 
 
-def assign_place_to_cities(place_name, target_cities):
-  """ربط مكان بعدة مدن دفعة واحدة."""
-  clean_p = str(place_name or "").strip()
-  clean_list = sorted({str(c).strip() for c in (target_cities or []) if str(c).strip()})
-  if not clean_p or not clean_list:
+def assign_places_to_city(target_places, city_name):
+  """ربط عدة أماكن بمدينة واحدة دفعة واحدة."""
+  clean_c = str(city_name or "").strip()
+  clean_places = sorted({str(p).strip() for p in (target_places or []) if str(p).strip()})
+  if not clean_c or not clean_places:
     return
   try:
-    payload = [{"city": c, "place": clean_p} for c in clean_list]
+    payload = [{"city": clean_c, "place": p} for p in clean_places]
+    supabase.table("city_places").upsert(payload, on_conflict="city,place").execute()
+    load_all_city_places.clear()
+  except Exception:
+    pass
+
+
+def remove_places_from_city(places_to_remove, city_name):
+  """إلغاء ربط عدة أماكن من مدينة واحدة دفعة واحدة."""
+  clean_c = str(city_name or "").strip()
+  clean_places = [str(p).strip() for p in (places_to_remove or []) if str(p).strip()]
+  if not clean_c or not clean_places:
+    return
+  try:
+    supabase.table("city_places").delete().eq("city", clean_c).in_("place", clean_places).execute()
+    load_all_city_places.clear()
+  except Exception:
+    pass
+
+
+def assign_place_to_cities(place_name, target_cities):
+  """ربط مكان واحد بعدة مدن دفعة واحدة."""
+  clean_p = str(place_name or "").strip()
+  clean_cities = sorted({str(c).strip() for c in (target_cities or []) if str(c).strip()})
+  if not clean_p or not clean_cities:
+    return
+  try:
+    payload = [{"city": c, "place": clean_p} for c in clean_cities]
     supabase.table("city_places").upsert(payload, on_conflict="city,place").execute()
     load_all_city_places.clear()
   except Exception:
@@ -461,17 +488,16 @@ def assign_place_to_cities(place_name, target_cities):
 
 
 def remove_place_from_cities(place_name, cities_to_remove):
-  """إلغاء ربط مكان من عدة مدن دفعة واحدة."""
+  """إلغاء ربط مكان واحد من عدة مدن دفعة واحدة."""
   clean_p = str(place_name or "").strip()
-  clean_list = [str(c).strip() for c in (cities_to_remove or []) if str(c).strip()]
-  if not clean_p or not clean_list:
+  clean_cities = [str(c).strip() for c in (cities_to_remove or []) if str(c).strip()]
+  if not clean_p or not clean_cities:
     return
   try:
-    supabase.table("city_places").delete().eq("place", clean_p).in_("city", clean_list).execute()
+    supabase.table("city_places").delete().eq("place", clean_p).in_("city", clean_cities).execute()
     load_all_city_places.clear()
   except Exception:
     pass
-
 
 # ---------------------------------------------------------
 # نظام لغة القائمة الجانبية
@@ -1691,49 +1717,40 @@ elif page == t["p3"]:
           st.warning("Es muss mindestens ein Ort bleiben.")
 
   # ==========================================================
-  # 📍 ربط الأماكن الحالية بالمدن والأماكن المشتركة (سريع جداً)
+  # 📍 ربط عدة أماكن بمدينة واحدة (اختر الأماكن ثم المدينة)
   # ==========================================================
   st.markdown("---")
-  st.subheader("📍 ربط الأماكن بالمدن (Orte den Städten zuordnen)")
+  st.subheader("📍 ربط الأماكن بالمدن (Orte einer Stadt zuordnen)")
 
-  c_plc, c_cty = st.columns(2)
-  with c_plc:
-    target_place = st.selectbox(
-        "اختر المكان / Ort auswählen:",
-        [""] + places_list,
-        key="p3_link_place_select",
-    )
+  c_cty, c_plc = st.columns(2)
   with c_cty:
-    linked_now = [c for c in get_cities_by_place(target_place) if c in cities_list] if target_place else []
+    target_city = st.selectbox(
+        "أولاً: اختر المدينة / Stadt auswählen:",
+        [""] + cities_list,
+        key="p3_link_city_select",
+    )
+  with c_plc:
+    linked_places_now = [p for p in get_places_by_city(target_city) if p in places_list] if target_city else []
 
-    selected_cities_for_place = st.multiselect(
-        "المدن المرتبطة بهذا المكان:",
-        options=cities_list,
-        default=linked_now,
-        key=f"p3_link_cities_{target_place}",
+    selected_places_for_city = st.multiselect(
+        "ثانياً: اختر الأماكن التابعة لهذه المدينة (يمكن اختيار أكثر من مكان):",
+        options=places_list,
+        default=linked_places_now,
+        key=f"p3_link_places_{target_city}",
     )
 
-  b_save_c, b_all_c = st.columns(2)
-  with b_save_c:
-    if st.button("💾 حفظ الربط بالمدن المختارة", key="p3_save_city_link_btn"):
-      if not target_place:
-        st.warning("اختر المكان أولاً.")
-      else:
-        removed_cities = [old_c for old_c in linked_now if old_c not in selected_cities_for_place]
-        if removed_cities:
-          remove_place_from_cities(target_place, removed_cities)
-        if selected_cities_for_place:
-          assign_place_to_cities(target_place, selected_cities_for_place)
-        st.success("✅ تم حفظ ربط المكان بالمدن المختارة!")
-        st.rerun()
-  with b_all_c:
-    if st.button("🌍 ربط بكل المدن (مكان مشترك)", key="p3_link_all_cities_btn"):
-      if not target_place:
-        st.warning("اختر المكان أولاً.")
-      else:
-        assign_place_to_cities(target_place, cities_list)
-        st.success("✅ تم ربط المكان بجميع المدن كـ مكان مشترك!")
-        st.rerun()
+  if st.button("💾 حفظ الأماكن المختارة لهذه المدينة", key="p3_save_city_places_btn"):
+    if not target_city:
+      st.warning("اختر المدينة أولاً.")
+    else:
+      removed_places = [old_p for old_p in linked_places_now if old_p not in selected_places_for_city]
+      if removed_places:
+        remove_places_from_city(removed_places, target_city)
+      if selected_places_for_city:
+        assign_places_to_city(selected_places_for_city, target_city)
+      st.success(f"✅ تم حفظ الأماكن المرتبطة بمدينة ({target_city}) بنجاح!")
+      st.rerun()
+
 
 # ---------------------------------------------------------
 # الصفحة الرابعة: الأماكن وساعات العمال (Orte & Mitarbeiter-Stunden)
