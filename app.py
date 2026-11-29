@@ -2606,7 +2606,7 @@ elif page == t["p11"]:
 
     st.subheader(f"{clean_emp} ({sel_month} {year_int})")
 
-    def _parse_hrs_pair(start_s, end_s, pause_s=""):
+    def _calc_slot(start_s, end_s, pause_s=""):
       s1 = str(start_s or "").strip()
       s2 = str(end_s or "").strip()
       if not s1 or not s2 or s1.lower() in ("nan", "none") or s2.lower() in ("nan", "none"):
@@ -2627,7 +2627,7 @@ elif page == t["p11"]:
               except Exception:
                 p_val = 0.0
             net = round(max(0.0, gross - p_val), 2)
-            return net, f"{s1} - {s2}"
+            return net, f"{s1}-{s2}"
           break
         except Exception:
           continue
@@ -2671,105 +2671,104 @@ elif page == t["p11"]:
     except Exception:
       tr_df = pd.DataFrame()
 
-    # استخراج الأماكن والقطارات التي اشتغلها العامل فعلاً خلال الشهر
-    worked_items = []
-    seen_items = set()
+    # استخراج الأماكن الفعلية وأرقام القطارات الفعلية التي عمل فيها العامل فقط
+    worked_places = []
+    seen_places = set()
 
     if not dh_df.empty:
       for _, r in dh_df.iterrows():
         for i in range(1, 5):
           loc_name = str(r.get(f"Ort {i}", "") or "").strip()
           if loc_name and loc_name.lower() not in ("nan", "none"):
-            hrs_v, _ = _parse_hrs_pair(r.get(f"Beginn {i}", ""), r.get(f"Ende {i}", ""), r.get(f"Pause {i}", ""))
-            if hrs_v > 0 and loc_name not in seen_items:
-              seen_items.add(loc_name)
-              worked_items.append(loc_name)
+            hrs_v, _ = _calc_slot(r.get(f"Beginn {i}", ""), r.get(f"Ende {i}", ""), r.get(f"Pause {i}", ""))
+            if hrs_v > 0 and loc_name not in seen_places:
+              seen_places.add(loc_name)
+              worked_places.append(loc_name)
 
-    has_any_train = False
+    worked_trains = []
+    seen_trains = set()
+
     if not tr_df.empty:
       for _, r in tr_df.iterrows():
         for i in range(1, 6):
-          hrs_t, _ = _parse_hrs_pair(r.get(f"Von {i}", ""), r.get(f"Bis {i}", ""), "")
+          hrs_t, _ = _calc_slot(r.get(f"Von {i}", ""), r.get(f"Bis {i}", ""), "")
           if hrs_t > 0:
-            has_any_train = True
-            break
-        if has_any_train:
-          break
-      if not has_any_train and "Gesamtstunden" in tr_df.columns:
-        if float(pd.to_numeric(tr_df["Gesamtstunden"], errors="coerce").fillna(0.0).sum()) > 0:
-          has_any_train = True
+            zug_num = str(r.get(f"Zug {i}", "") or "").strip()
+            if not zug_num or zug_num.lower() in ("nan", "none"):
+              zug_num = f"Zug {i}"
+            if zug_num not in seen_trains:
+              seen_trains.add(zug_num)
+              worked_trains.append(zug_num)
 
-    if has_any_train and "Züge (Gesamt)" not in seen_items:
-      seen_items.add("Züge (Gesamt)")
-      worked_items.append("Züge (Gesamt)")
-
-    # بناء الجدول الديناميكي حسب عدد الأماكن/البنود التي اشتغلها العامل فقط
+    # بناء الجدول الأفقي بالعرض حسب عدد الأماكن والقطارات الفعلية فقط
     rows_out = []
     grand_total = 0.0
 
     for d in range(1, days_cnt + 1):
       row_dict = {"Tag": str(d)}
-      day_net_sum = 0.0
+      day_sum = 0.0
 
-      # جمع إدخالات اليوم من الساعات اليومية حسب المكان
-      day_place_times = {}
+      # بيانات الأماكن لليوم الحالي
       day_place_hrs = {}
+      day_place_rng = {}
       if not dh_df.empty:
         for _, r in dh_df.iterrows():
           if str(r.get("Datum", "")).strip() == str(d):
             for i in range(1, 5):
               loc_name = str(r.get(f"Ort {i}", "") or "").strip()
-              if loc_name in worked_items:
-                hrs_v, time_rng = _parse_hrs_pair(r.get(f"Beginn {i}", ""), r.get(f"Ende {i}", ""), r.get(f"Pause {i}", ""))
+              if loc_name in seen_places:
+                hrs_v, rng_v = _calc_slot(r.get(f"Beginn {i}", ""), r.get(f"Ende {i}", ""), r.get(f"Pause {i}", ""))
                 if hrs_v > 0:
                   day_place_hrs[loc_name] = round(day_place_hrs.get(loc_name, 0.0) + hrs_v, 2)
-                  if time_rng:
-                    prev_t = day_place_times.get(loc_name, "")
-                    day_place_times[loc_name] = f"{prev_t}, {time_rng}" if prev_t else time_rng
+                  if rng_v:
+                    prev = day_place_rng.get(loc_name, "")
+                    day_place_rng[loc_name] = f"{prev}, {rng_v}" if prev else rng_v
 
-      # جمع إدخالات اليوم من القطارات
-      day_train_times = []
-      day_train_hrs = 0.0
-      if has_any_train and not tr_df.empty:
+      # بيانات القطارات لليوم الحالي (رقم القطار فقط)
+      day_train_hrs = {}
+      day_train_rng = {}
+      if not tr_df.empty:
         for _, r in tr_df.iterrows():
           if str(r.get("Datum", "")).strip() == str(d):
             for i in range(1, 6):
-              hrs_t, rng_t = _parse_hrs_pair(r.get(f"Von {i}", ""), r.get(f"Bis {i}", ""), "")
+              hrs_t, rng_t = _calc_slot(r.get(f"Von {i}", ""), r.get(f"Bis {i}", ""), "")
               if hrs_t > 0:
-                day_train_hrs += hrs_t
+                zug_num = str(r.get(f"Zug {i}", "") or "").strip()
+                if not zug_num or zug_num.lower() in ("nan", "none"):
+                  zug_num = f"Zug {i}"
+                day_train_hrs[zug_num] = round(day_train_hrs.get(zug_num, 0.0) + hrs_t, 2)
                 if rng_t:
-                  day_train_times.append(rng_t)
-            if day_train_hrs == 0.0 and "Gesamtstunden" in tr_df.columns:
-              g_val = float(pd.to_numeric(r.get("Gesamtstunden", 0.0), errors="coerce") or 0.0)
-              if g_val > 0:
-                day_train_hrs += g_val
+                  prev_t = day_train_rng.get(zug_num, "")
+                  day_train_rng[zug_num] = f"{prev_t}, {rng_t}" if prev_t else rng_t
 
-      for item_name in worked_items:
-        if item_name == "Züge (Gesamt)":
-          t_round = round(day_train_hrs, 2)
-          time_str = " / ".join(day_train_times) if day_train_times else ""
-          row_dict[f"{item_name} (Von-Bis)"] = time_str
-          row_dict[f"{item_name} (Std.)"] = f"{t_round:.2f}" if t_round > 0 else ""
-          day_net_sum += t_round
-        else:
-          p_round = day_place_hrs.get(item_name, 0.0)
-          p_time = day_place_times.get(item_name, "")
-          row_dict[f"{item_name} (Von-Bis)"] = p_time
-          row_dict[f"{item_name} (Std.)"] = f"{p_round:.2f}" if p_round > 0 else ""
-          day_net_sum += p_round
+      # أعمدة الأماكن بالعرض
+      for p_name in worked_places:
+        p_h = day_place_hrs.get(p_name, 0.0)
+        p_r = day_place_rng.get(p_name, "")
+        row_dict[f"{p_name} (Von-Bis)"] = p_r
+        row_dict[f"{p_name} (Std.)"] = f"{p_h:.2f}" if p_h > 0 else ""
+        day_sum += p_h
 
-      day_net_sum = round(day_net_sum, 2)
-      grand_total += day_net_sum
-      row_dict["Netto-Summe"] = f"{day_net_sum:.2f}" if day_net_sum > 0 else ""
+      # أعمدة القطارات بالعرض (رقم القطار فقط)
+      for z_num in worked_trains:
+        z_h = day_train_hrs.get(z_num, 0.0)
+        z_r = day_train_rng.get(z_num, "")
+        row_dict[f"{z_num} (Von-Bis)"] = z_r
+        row_dict[f"{z_num} (Std.)"] = f"{z_h:.2f}" if z_h > 0 else ""
+        day_sum += z_h
+
+      day_sum = round(day_sum, 2)
+      grand_total += day_sum
+      row_dict["Gesamt"] = f"{day_sum:.2f}" if day_sum > 0 else ""
       rows_out.append(row_dict)
 
     grand_total = round(grand_total, 2)
 
-    if worked_items:
+    if worked_places or worked_trains:
       final_dyn_df = pd.DataFrame(rows_out)
       st.dataframe(final_dyn_df, use_container_width=True, hide_index=True)
     else:
-      final_dyn_df = pd.DataFrame(columns=["Tag", "Netto-Summe"])
+      final_dyn_df = pd.DataFrame(columns=["Tag", "Gesamt"])
       st.info("لا توجد ساعات مسجلة لهذا العامل في الساعات اليومية أو القطارات لهذا الشهر.")
 
     st.markdown("---")
@@ -2785,5 +2784,3 @@ elif page == t["p11"]:
       )
     with c_sum:
       st.metric(t["sum_label"], f"{grand_total:.2f} St.")
-
-
