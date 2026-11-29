@@ -410,6 +410,46 @@ default_year_index = years_list.index(current_year_val) if current_year_val in y
 default_month_index = months_list_de.index(current_month_de)
 
 
+def get_places_by_city(city_name):
+  """جلب الأماكن المرتبطة بمدينة محددة فقط."""
+  if not city_name:
+    return []
+  clean_c = str(city_name).strip()
+  try:
+    res = supabase.table("city_places").select("place").eq("city", clean_c).execute()
+    if res.data:
+      places = sorted({str(r["place"]).strip() for r in res.data if r.get("place")})
+      return places
+  except Exception:
+    pass
+  return []
+
+
+def assign_place_to_cities(place_name, target_cities):
+  """ربط مكان معين بمدينة واحدة أو عدة مدن (للأماكن المشتركة)."""
+  clean_p = str(place_name or "").strip()
+  if not clean_p or not target_cities:
+    return
+  for c in target_cities:
+    clean_c = str(c).strip()
+    if clean_c:
+      try:
+        supabase.table("city_places").upsert(
+            {"city": clean_c, "place": clean_p},
+            on_conflict="city,place",
+        ).execute()
+      except Exception:
+        pass
+
+
+def remove_place_from_city(place_name, city_name):
+  """إلغاء ربط مكان بمدينة محددة."""
+  try:
+    supabase.table("city_places").delete().eq("city", str(city_name).strip()).eq("place", str(place_name).strip()).execute()
+  except Exception:
+    pass
+
+
 # ---------------------------------------------------------
 # نظام لغة القائمة الجانبية
 # ---------------------------------------------------------
@@ -869,6 +909,126 @@ def generate_tickets_pdf(month_str, year_val, df, total_hours):
   buffer.seek(0)
   return buffer.getvalue()
 
+#-----------------------------------------------
+#----train--------------------------------------
+#---------------------------------------------
+
+def generate_trains_pdf(emp_name, city_name, month_str, year_val, trains_df, total_hours):
+  buffer = io.BytesIO()
+  page_w, page_h = landscape(A4)
+  top_m, bot_m, left_m, right_m = 14, 14, 14, 14
+
+  doc = SimpleDocTemplate(
+      buffer,
+      pagesize=landscape(A4),
+      rightMargin=right_m,
+      leftMargin=left_m,
+      topMargin=top_m,
+      bottomMargin=bot_m,
+  )
+  elements = []
+  styles = getSampleStyleSheet()
+
+  company_style = ParagraphStyle(
+      'TrainsCompanyHeader',
+      parent=styles['Heading1'],
+      fontSize=12,
+      leading=14,
+      textColor=colors.HexColor("#111111"),
+  )
+
+  elements.append(Paragraph("<b>CLEAN &amp; CARE GmbH</b>", company_style))
+  elements.append(Spacer(1, 4))
+  elements.append(
+      Paragraph(
+          f"<b>Mitarbeiter:</b> {emp_name} &nbsp;&nbsp;&nbsp; <b>Stadt:</b> {city_name} &nbsp;&nbsp;&nbsp; <b>Monat:</b> {month_str} {int(year_val)}",
+          styles['Normal'],
+      )
+  )
+  elements.append(Spacer(1, 6))
+
+  # إبقاء الأعمدة الفعالة في جدول القطارات فقط
+  preferred_cols = ["Datum"]
+  for i in range(1, 6):
+    for prefix in ("Zug", "Von", "Bis"):
+      col_n = f"{prefix} {i}"
+      if trains_df is not None and col_n in trains_df.columns:
+        preferred_cols.append(col_n)
+  if trains_df is not None and "Gesamtstunden" in trains_df.columns:
+    preferred_cols.append("Gesamtstunden")
+
+  cols = preferred_cols if len(preferred_cols) > 1 else ["Datum", "Gesamtstunden"]
+  table_data = [cols]
+
+  if trains_df is not None and not trains_df.empty:
+    for _, r in trains_df.iterrows():
+      row_vals = []
+      row_has_data = False
+      for c in cols:
+        val = r.get(c, "")
+        if c == "Datum":
+          s_val = "" if pd.isna(val) else str(val).strip()
+          row_vals.append(s_val)
+        elif c == "Gesamtstunden" or str(c).startswith("Hrs"):
+          num_v = pd.to_numeric(val, errors="coerce")
+          if pd.isna(num_v) or float(num_v) <= 0:
+            row_vals.append("")
+          else:
+            row_vals.append(f"{float(num_v):.2f}")
+            row_has_data = True
+        else:
+          s_val = "" if pd.isna(val) else str(val).strip()
+          if s_val.lower() in ("nan", "none", "0", "0.0", "0.00"):
+            s_val = ""
+          if s_val:
+            row_has_data = True
+          row_vals.append(s_val)
+
+      if row_has_data:
+        table_data.append(row_vals)
+
+  sum_row = [""] * len(cols)
+  sum_row[0] = "Gesamt:"
+  sum_row[-1] = f"{float(total_hours or 0.0):.2f} St."
+  table_data.append(sum_row)
+
+  avail_w = page_w - left_m - right_m
+  col_w = max(32, avail_w / max(1, len(cols)))
+
+  header_and_meta_h = 44
+  avail_table_h = max(180, page_h - top_m - bot_m - header_and_meta_h)
+  total_rows_cnt = max(1, len(table_data))
+  row_h = min(16.5, max(10.5, avail_table_h / total_rows_cnt))
+  font_sz = 6.0 if len(cols) > 12 else 7.0
+
+  t_pdf = Table(table_data, colWidths=[col_w] * len(cols), rowHeights=[row_h] * total_rows_cnt)
+  t_pdf.setStyle(TableStyle([
+      ('BACKGROUND', (0, 0), (-1, 0), colors.HexColor("#e0e0e0")),
+      ('ALIGN', (0, 0), (-1, -1), 'CENTER'),
+      ('VALIGN', (0, 0), (-1, -1), 'MIDDLE'),
+      ('FONTNAME', (0, 0), (-1, 0), 'Helvetica-Bold'),
+      ('FONTSIZE', (0, 0), (-1, -1), font_sz),
+      ('LEFTPADDING', (0, 0), (-1, -1), 1.5),
+      ('RIGHTPADDING', (0, 0), (-1, -1), 1.5),
+      ('TOPPADDING', (0, 0), (-1, -1), 1),
+      ('BOTTOMPADDING', (0, 0), (-1, -1), 1),
+      ('GRID', (0, 0), (-1, -2), 0.5, colors.HexColor("#666666")),
+      ('BACKGROUND', (0, -1), (-1, -1), colors.HexColor("#f0f0f0")),
+      ('FONTNAME', (0, -1), (-1, -1), 'Helvetica-Bold'),
+      ('GRID', (0, -1), (-1, -1), 1, colors.HexColor("#000000")),
+  ]))
+  elements.append(t_pdf)
+
+  doc.build(elements)
+  buffer.seek(0)
+  return buffer.getvalue()
+
+
+#------------------------------------------------
+#--neu-------------------------------------------
+#------------------------------------------------
+
+
 def generate_dynamic_combo_pdf(emp_name, city_name, month_str, year_val, dyn_df, total_hours):
   buffer = io.BytesIO()
   page_w, page_h = landscape(A4)
@@ -1079,7 +1239,6 @@ elif page == t["p2"]:
   st.markdown("**Am Messezentrum 6, 5020 Salzburg**")
 
   cities_list = load_cities()
-  places_list = [""] + load_places()
 
   col_c, col_m, col_y = st.columns(3)
   with col_c:
@@ -1090,6 +1249,8 @@ elif page == t["p2"]:
     daily_year = st.selectbox(t["year_label"], years_list, index=default_year_index, key="daily_year_select")
 
   city_employees = get_employees_by_city(selected_city)
+  city_linked_places = get_places_by_city(selected_city)
+  base_city_places = city_linked_places if city_linked_places else load_places()
 
   col1, col2 = st.columns(2)
   with col1:
@@ -1223,12 +1384,24 @@ elif page == t["p2"]:
 
     daily_df = build_daily_hours_df(raw_content_json)
 
+    # تضمين أي أماكن موجودة مسبقاً في السجل المحفوظ لتفادي أي تعارض في SelectboxColumn
+    existing_saved_places = set()
+    for i in range(1, 5):
+      col_o = f"Ort {i}"
+      if col_o in daily_df.columns:
+        for v in daily_df[col_o].dropna():
+          s_v = str(v).strip()
+          if s_v and s_v.lower() not in ("nan", "none"):
+            existing_saved_places.add(s_v)
+
+    places_list = [""] + sorted(set(base_city_places) | existing_saved_places)
+
     edited_daily_df = st.data_editor(
         daily_df,
         num_rows="fixed",
         use_container_width=True,
         disabled=["Datum", "Wochentag"],
-        key=f"daily_table_{clean_emp_name}_{daily_month}_{daily_year}",
+        key=f"daily_table_{clean_emp_name}_{daily_month}_{daily_year}_{selected_city}",
         column_config={
             "Ort 1": st.column_config.SelectboxColumn("Ort 1", options=places_list),
             "Ort 2": st.column_config.SelectboxColumn("Ort 2", options=places_list),
@@ -1305,6 +1478,7 @@ elif page == t["p3"]:
   st.markdown("**Am Messezentrum 6, 5020 Salzburg**")
 
   places_list = load_places()
+  cities_list = load_cities()
 
   col1, col2, col3 = st.columns(3)
   with col1:
@@ -1462,11 +1636,19 @@ elif page == t["p3"]:
   with add_col:
     st.subheader(t["add_place"])
     new_place_name = st.text_input("Name des neuen Ortes:", key="p3_new_place")
+    new_place_cities = st.multiselect(
+        "ربط المكان الجديد بالمدن (اختياري / للمشترك اختر الكل):",
+        options=cities_list,
+        key="p3_new_place_cities",
+    )
     if st.button(t["add_btn"], key="p3_add_btn"):
       clean_new_place = new_place_name.strip()
-      if clean_new_place and clean_new_place not in places_list:
-        places_list.append(clean_new_place)
-        save_places(places_list)
+      if clean_new_place:
+        if clean_new_place not in places_list:
+          places_list.append(clean_new_place)
+          save_places(places_list)
+        if new_place_cities:
+          assign_place_to_cities(clean_new_place, new_place_cities)
         st.cache_data.clear()
         st.success(t["success_msg"])
         st.rerun()
@@ -1478,11 +1660,64 @@ elif page == t["p3"]:
         if len(places_list) > 1:
           places_list.remove(place_to_delete)
           save_places(places_list)
+          for c_item in cities_list:
+            remove_place_from_city(place_to_delete, c_item)
           st.cache_data.clear()
           st.success(t["success_msg"])
           st.rerun()
         else:
           st.warning("Es muss mindestens ein Ort bleiben.")
+
+  # ==========================================================
+  # 📍 ربط الأماكن الحالية بالمدن والأماكن المشتركة
+  # ==========================================================
+  st.markdown("---")
+  st.subheader("📍 ربط الأماكن بالمدن (Orte den Städten zuordnen)")
+
+  c_plc, c_cty = st.columns(2)
+  with c_plc:
+    target_place = st.selectbox(
+        "اختر المكان / Ort auswählen:",
+        [""] + places_list,
+        key="p3_link_place_select",
+    )
+  with c_cty:
+    linked_now = []
+    if target_place:
+      try:
+        res_ln = supabase.table("city_places").select("city").eq("place", target_place.strip()).execute()
+        if res_ln.data:
+          linked_now = [r["city"] for r in res_ln.data if r.get("city") in cities_list]
+      except Exception:
+        linked_now = []
+
+    selected_cities_for_place = st.multiselect(
+        "المدن المرتبطة بهذا المكان:",
+        options=cities_list,
+        default=linked_now,
+        key=f"p3_link_cities_{target_place}",
+    )
+
+  b_save_c, b_all_c = st.columns(2)
+  with b_save_c:
+    if st.button("💾 حفظ الربط بالمدن المختارة", key="p3_save_city_link_btn"):
+      if not target_place:
+        st.warning("اختر المكان أولاً.")
+      else:
+        for old_c in linked_now:
+          if old_c not in selected_cities_for_place:
+            remove_place_from_city(target_place, old_c)
+        assign_place_to_cities(target_place, selected_cities_for_place)
+        st.success("✅ تم حفظ ربط المكان بالمدن المختارة!")
+        st.rerun()
+  with b_all_c:
+    if st.button("🌍 ربط بكل المدن (مكان مشترك)", key="p3_link_all_cities_btn"):
+      if not target_place:
+        st.warning("اختر المكان أولاً.")
+      else:
+        assign_place_to_cities(target_place, cities_list)
+        st.success("✅ تم ربط المكان بجميع المدن كـ مكان مشترك!")
+        st.rerun()
 
 # ---------------------------------------------------------
 # الصفحة الرابعة: الأماكن وساعات العمال (Orte & Mitarbeiter-Stunden)
@@ -2131,13 +2366,15 @@ elif page == t["p8"]:
                     st.error(f"حدث خطأ أثناء الحفظ: {e}")
 
         with col_b2:
-            csv_data = edited_trains_df.to_csv(index=False).encode("utf-8")
+            pdf_trains_data = generate_trains_pdf(
+                train_emp, train_city, train_month, int(train_year), edited_trains_df, total_trains_sum
+            )
             st.download_button(
-                label="📥 Zug-Stunden exportieren",
-                data=csv_data,
-                file_name=f"Zugstunden_{train_emp}_{train_month}_{train_year}.csv",
-                mime="text/csv",
-                key="export_trains_btn"
+                label=t["pdf_btn"],
+                data=pdf_trains_data,
+                file_name=f"Zugstunden_{train_emp}_{train_month}_{int(train_year)}.pdf",
+                mime="application/pdf",
+                key="p8_trains_pdf_btn"
             )
         with col_b3:
             st.metric("Gesamtsumme:", f"{total_trains_sum:.2f} St.")
@@ -2192,8 +2429,6 @@ elif page == t["p8"]:
                 pass
 
         st.metric(f"Gesamtstunden ({clean_city}):", f"{city_trains_total:.2f} St.")
-
-
 
 #---------------------------------------------
 #Lager
@@ -2770,6 +3005,13 @@ elif page == t["p11"]:
     grand_total_hrs = 0.0
 
     for d in range(1, days_cnt + 1):
+      entries_today = day_entries[d]
+      day_net_total = round(sum(h for _, h in entries_today), 2)
+
+      # تجاهل الأيام التي لم يشتغل فيها العامل نهائياً
+      if day_net_total <= 0:
+        continue
+
       dt_obj = date(year_int, month_idx, d)
       wd_name = weekday_short_de[dt_obj.weekday()]
       if dt_obj.weekday() == 6:
@@ -2782,27 +3024,22 @@ elif page == t["p11"]:
           "Wochentag": wd_name,
       }
 
-      entries_today = day_entries[d]
-      day_net_total = 0.0
-
       for slot_idx in range(1, max_slots + 1):
         if slot_idx <= len(entries_today):
           lbl_name, hrs_val = entries_today[slot_idx - 1]
           row_dict[f"Ort {slot_idx}"] = lbl_name
           row_dict[f"Hrs {slot_idx}"] = round(hrs_val, 2)
-          day_net_total += hrs_val
         else:
           row_dict[f"Ort {slot_idx}"] = ""
           row_dict[f"Hrs {slot_idx}"] = None
 
-      day_net_total = round(day_net_total, 2)
       grand_total_hrs += day_net_total
-      row_dict["Gesamt"] = day_net_total if day_net_total > 0 else None
+      row_dict["Gesamt"] = day_net_total
       table_rows.append(row_dict)
 
     grand_total_hrs = round(grand_total_hrs, 2)
 
-    if max_slots > 0:
+    if max_slots > 0 and table_rows:
       combo_df = pd.DataFrame(table_rows)
 
       place_select_options = [""] + sorted(set(load_places() + all_worked_labels))
