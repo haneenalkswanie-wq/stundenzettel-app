@@ -2578,6 +2578,7 @@ elif page == t["p10"]:
 
 elif page == t["p11"]:
   import calendar
+  from datetime import date
 
   st.title(t["p11"])
   st.markdown("**Am Messezentrum 6, 5020 Salzburg**")
@@ -2603,14 +2604,15 @@ elif page == t["p11"]:
     year_int = int(sel_year)
     month_idx = months_list_de.index(sel_month) + 1 if sel_month in months_list_de else 1
     days_cnt = calendar.monthrange(year_int, month_idx)[1]
+    weekday_short_de = ["Mo", "Di", "Mi", "Do", "Fr", "Sa", "So"]
 
     st.subheader(f"{clean_emp} ({sel_month} {year_int})")
 
-    def _calc_slot(start_s, end_s, pause_s=""):
+    def _calc_net_hrs(start_s, end_s, pause_s=""):
       s1 = str(start_s or "").strip()
       s2 = str(end_s or "").strip()
       if not s1 or not s2 or s1.lower() in ("nan", "none") or s2.lower() in ("nan", "none"):
-        return 0.0, ""
+        return 0.0
       for fmt in ("%H:%M", "%H.%M", "%H"):
         try:
           t_start = datetime.strptime(s1.replace(".", ":"), fmt)
@@ -2626,12 +2628,11 @@ elif page == t["p11"]:
                 p_val = float(p_txt.replace(",", "."))
               except Exception:
                 p_val = 0.0
-            net = round(max(0.0, gross - p_val), 2)
-            return net, f"{s1}-{s2}"
+            return round(max(0.0, gross - p_val), 2)
           break
         except Exception:
           continue
-      return 0.0, ""
+      return 0.0
 
     # قراءة الساعات اليومية للعامل
     dh_df = pd.DataFrame()
@@ -2671,116 +2672,152 @@ elif page == t["p11"]:
     except Exception:
       tr_df = pd.DataFrame()
 
-    # استخراج الأماكن الفعلية وأرقام القطارات الفعلية التي عمل فيها العامل فقط
-    worked_places = []
-    seen_places = set()
+    # تجميع إدخالات كل يوم: (اسم المكان أو رقم القطار، صافي الساعات)
+    day_entries = {d: [] for d in range(1, days_cnt + 1)}
+    all_worked_labels = []
+    seen_labels = set()
 
     if not dh_df.empty:
       for _, r in dh_df.iterrows():
-        for i in range(1, 5):
-          loc_name = str(r.get(f"Ort {i}", "") or "").strip()
-          if loc_name and loc_name.lower() not in ("nan", "none"):
-            hrs_v, _ = _calc_slot(r.get(f"Beginn {i}", ""), r.get(f"Ende {i}", ""), r.get(f"Pause {i}", ""))
-            if hrs_v > 0 and loc_name not in seen_places:
-              seen_places.add(loc_name)
-              worked_places.append(loc_name)
-
-    worked_trains = []
-    seen_trains = set()
+        try:
+          d_num = int(float(str(r.get("Datum", "")).strip()))
+        except Exception:
+          continue
+        if 1 <= d_num <= days_cnt:
+          for i in range(1, 5):
+            loc_name = str(r.get(f"Ort {i}", "") or "").strip()
+            if not loc_name or loc_name.lower() in ("nan", "none"):
+              continue
+            hrs_v = _calc_net_hrs(r.get(f"Beginn {i}", ""), r.get(f"Ende {i}", ""), r.get(f"Pause {i}", ""))
+            if hrs_v > 0:
+              day_entries[d_num].append((loc_name, hrs_v))
+              if loc_name not in seen_labels:
+                seen_labels.add(loc_name)
+                all_worked_labels.append(loc_name)
 
     if not tr_df.empty:
       for _, r in tr_df.iterrows():
-        for i in range(1, 6):
-          hrs_t, _ = _calc_slot(r.get(f"Von {i}", ""), r.get(f"Bis {i}", ""), "")
-          if hrs_t > 0:
-            zug_num = str(r.get(f"Zug {i}", "") or "").strip()
-            if not zug_num or zug_num.lower() in ("nan", "none"):
-              zug_num = f"Zug {i}"
-            if zug_num not in seen_trains:
-              seen_trains.add(zug_num)
-              worked_trains.append(zug_num)
+        try:
+          d_num = int(float(str(r.get("Datum", "")).strip()))
+        except Exception:
+          continue
+        if 1 <= d_num <= days_cnt:
+          day_train_sum = 0.0
+          zug_label = ""
+          for i in range(1, 6):
+            hrs_t = _calc_net_hrs(r.get(f"Von {i}", ""), r.get(f"Bis {i}", ""), "")
+            if hrs_t > 0:
+              day_train_sum += hrs_t
+              if not zug_label:
+                z_raw = str(r.get(f"Zug {i}", "") or "").strip()
+                zug_label = z_raw if z_raw and z_raw.lower() not in ("nan", "none") else f"Zug {i}"
+          if day_train_sum == 0.0 and "Gesamtstunden" in tr_df.columns:
+            g_val = float(pd.to_numeric(r.get("Gesamtstunden", 0.0), errors="coerce") or 0.0)
+            if g_val > 0:
+              day_train_sum = g_val
+              zug_label = zug_label or "Zug"
+          if day_train_sum > 0 and zug_label:
+            day_train_sum = round(day_train_sum, 2)
+            day_entries[d_num].append((zug_label, day_train_sum))
+            if zug_label not in seen_labels:
+              seen_labels.add(zug_label)
+              all_worked_labels.append(zug_label)
 
-    # بناء الجدول الأفقي بالعرض حسب عدد الأماكن والقطارات الفعلية فقط
-    rows_out = []
-    grand_total = 0.0
+    # أقصى عدد أماكن/قطارات في يوم واحد لتحديد عدد الأعمدة بالعرض فقط
+    max_slots = max((len(v) for v in day_entries.values()), default=0)
+
+    table_rows = []
+    grand_total_hrs = 0.0
 
     for d in range(1, days_cnt + 1):
-      row_dict = {"Tag": str(d)}
-      day_sum = 0.0
+      dt_obj = date(year_int, month_idx, d)
+      wd_name = weekday_short_de[dt_obj.weekday()]
+      if dt_obj.weekday() == 6:
+        wd_name = "So (WE)"
+      elif dt_obj.weekday() == 5:
+        wd_name = "Sa (WE)"
 
-      # بيانات الأماكن لليوم الحالي
-      day_place_hrs = {}
-      day_place_rng = {}
-      if not dh_df.empty:
-        for _, r in dh_df.iterrows():
-          if str(r.get("Datum", "")).strip() == str(d):
-            for i in range(1, 5):
-              loc_name = str(r.get(f"Ort {i}", "") or "").strip()
-              if loc_name in seen_places:
-                hrs_v, rng_v = _calc_slot(r.get(f"Beginn {i}", ""), r.get(f"Ende {i}", ""), r.get(f"Pause {i}", ""))
-                if hrs_v > 0:
-                  day_place_hrs[loc_name] = round(day_place_hrs.get(loc_name, 0.0) + hrs_v, 2)
-                  if rng_v:
-                    prev = day_place_rng.get(loc_name, "")
-                    day_place_rng[loc_name] = f"{prev}, {rng_v}" if prev else rng_v
+      row_dict = {
+          "Datum": str(d),
+          "Wochentag": wd_name,
+      }
 
-      # بيانات القطارات لليوم الحالي (رقم القطار فقط)
-      day_train_hrs = {}
-      day_train_rng = {}
-      if not tr_df.empty:
-        for _, r in tr_df.iterrows():
-          if str(r.get("Datum", "")).strip() == str(d):
-            for i in range(1, 6):
-              hrs_t, rng_t = _calc_slot(r.get(f"Von {i}", ""), r.get(f"Bis {i}", ""), "")
-              if hrs_t > 0:
-                zug_num = str(r.get(f"Zug {i}", "") or "").strip()
-                if not zug_num or zug_num.lower() in ("nan", "none"):
-                  zug_num = f"Zug {i}"
-                day_train_hrs[zug_num] = round(day_train_hrs.get(zug_num, 0.0) + hrs_t, 2)
-                if rng_t:
-                  prev_t = day_train_rng.get(zug_num, "")
-                  day_train_rng[zug_num] = f"{prev_t}, {rng_t}" if prev_t else rng_t
+      entries_today = day_entries[d]
+      day_net_total = 0.0
 
-      # أعمدة الأماكن بالعرض
-      for p_name in worked_places:
-        p_h = day_place_hrs.get(p_name, 0.0)
-        p_r = day_place_rng.get(p_name, "")
-        row_dict[f"{p_name} (Von-Bis)"] = p_r
-        row_dict[f"{p_name} (Std.)"] = f"{p_h:.2f}" if p_h > 0 else ""
-        day_sum += p_h
+      for slot_idx in range(1, max_slots + 1):
+        if slot_idx <= len(entries_today):
+          lbl_name, hrs_val = entries_today[slot_idx - 1]
+          row_dict[f"Ort {slot_idx}"] = lbl_name
+          row_dict[f"Hrs {slot_idx}"] = round(hrs_val, 2)
+          day_net_total += hrs_val
+        else:
+          row_dict[f"Ort {slot_idx}"] = ""
+          row_dict[f"Hrs {slot_idx}"] = None
 
-      # أعمدة القطارات بالعرض (رقم القطار فقط)
-      for z_num in worked_trains:
-        z_h = day_train_hrs.get(z_num, 0.0)
-        z_r = day_train_rng.get(z_num, "")
-        row_dict[f"{z_num} (Von-Bis)"] = z_r
-        row_dict[f"{z_num} (Std.)"] = f"{z_h:.2f}" if z_h > 0 else ""
-        day_sum += z_h
+      day_net_total = round(day_net_total, 2)
+      grand_total_hrs += day_net_total
+      row_dict["Gesamt"] = day_net_total if day_net_total > 0 else None
+      table_rows.append(row_dict)
 
-      day_sum = round(day_sum, 2)
-      grand_total += day_sum
-      row_dict["Gesamt"] = f"{day_sum:.2f}" if day_sum > 0 else ""
-      rows_out.append(row_dict)
+    grand_total_hrs = round(grand_total_hrs, 2)
 
-    grand_total = round(grand_total, 2)
+    if max_slots > 0:
+      combo_df = pd.DataFrame(table_rows)
 
-    if worked_places or worked_trains:
-      final_dyn_df = pd.DataFrame(rows_out)
-      st.dataframe(final_dyn_df, use_container_width=True, hide_index=True)
+      place_select_options = [""] + sorted(set(load_places() + all_worked_labels))
+      col_cfg = {}
+      disabled_cols = ["Datum", "Wochentag", "Gesamt"]
+      for slot_idx in range(1, max_slots + 1):
+        col_cfg[f"Ort {slot_idx}"] = st.column_config.SelectboxColumn(
+            f"Ort {slot_idx}",
+            options=place_select_options,
+        )
+        col_cfg[f"Hrs {slot_idx}"] = st.column_config.NumberColumn(
+            f"Hrs {slot_idx}",
+            format="%.2f",
+        )
+      col_cfg["Gesamt"] = st.column_config.NumberColumn("Gesamt", format="%.2f")
+
+      edited_combo_df = st.data_editor(
+          combo_df,
+          num_rows="fixed",
+          use_container_width=True,
+          disabled=disabled_cols,
+          column_config=col_cfg,
+          key=f"p11_combo_editor_{clean_emp}_{sel_month}_{year_int}",
+      )
+
+      # إعادة حساب صافي الساعات من الجدول بعد أي تعديل يدوي
+      recalc_total = 0.0
+      for idx_r, r_val in edited_combo_df.iterrows():
+        s_day = 0.0
+        for slot_idx in range(1, max_slots + 1):
+          h_cell = pd.to_numeric(r_val.get(f"Hrs {slot_idx}"), errors="coerce")
+          if pd.notna(h_cell) and float(h_cell) > 0:
+            s_day += float(h_cell)
+        s_day = round(s_day, 2)
+        edited_combo_df.at[idx_r, "Gesamt"] = s_day if s_day > 0 else None
+        recalc_total += s_day
+
+      recalc_total = round(recalc_total, 2)
+      pdf_export_df = edited_combo_df
+      final_sum_val = recalc_total
     else:
-      final_dyn_df = pd.DataFrame(columns=["Tag", "Gesamt"])
+      pdf_export_df = pd.DataFrame(columns=["Datum", "Wochentag", "Gesamt"])
+      final_sum_val = 0.0
       st.info("لا توجد ساعات مسجلة لهذا العامل في الساعات اليومية أو القطارات لهذا الشهر.")
 
     st.markdown("---")
     c_pdf, c_sum = st.columns([2, 1])
     with c_pdf:
-      pdf_bytes = generate_dynamic_combo_pdf(clean_emp, sel_city, sel_month, year_int, final_dyn_df, grand_total)
+      pdf_bytes = generate_dynamic_combo_pdf(clean_emp, sel_city, sel_month, year_int, pdf_export_df, final_sum_val)
       st.download_button(
           label=t["pdf_btn"],
           data=pdf_bytes,
           file_name=f"Kombi_{clean_emp}_{sel_month}_{year_int}.pdf",
           mime="application/pdf",
-          key="p11_pdf_download_btn",
+          key="p11_pdf_btn",
       )
     with c_sum:
-      st.metric(t["sum_label"], f"{grand_total:.2f} St.")
+      st.metric(t["sum_label"], f"{final_sum_val:.2f} St.")
