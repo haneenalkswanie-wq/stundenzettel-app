@@ -5,12 +5,57 @@ import os
 import pandas as pd
 from reportlab.lib import colors
 from reportlab.lib.pagesizes import A4, landscape
+from reportlab.lib.styles import ParagraphStyle, getSampleStyleSheet
+from reportlab.pdfbase import pdfmetrics
+from reportlab.pdfbase.ttfonts import TTFont
 from reportlab.platypus import Paragraph, SimpleDocTemplate, Spacer, Table, TableStyle
-from reportlab.lib.styles import getSampleStyleSheet, ParagraphStyle
 import streamlit as st
-from supabase import create_client, Client
-from datetime import datetime
+from supabase import Client, create_client
+import arabic_reshaper
+from bidi.algorithm import get_display
 
+
+def _register_arabic_font():
+  font_candidates = [
+      "/usr/share/fonts/truetype/dejavu/DejaVuSans.ttf",
+      "/usr/share/fonts/truetype/freefont/FreeSans.ttf",
+      "C:/Windows/Fonts/arial.ttf",
+      "DejaVuSans.ttf",
+  ]
+  for path in font_candidates:
+    if os.path.exists(path):
+      try:
+        pdfmetrics.registerFont(TTFont("ArabicSupportFont", path))
+        return "ArabicSupportFont"
+      except Exception:
+        pass
+  return "Helvetica"
+
+
+PDF_FONT_NAME = _register_arabic_font()
+
+
+def shape_ar(text_val):
+  if text_val is None:
+    return ""
+  s = str(text_val)
+  if not s.strip():
+    return s
+  has_arabic = any("\u0600" <= ch <= "\u06FF" or "\u0750" <= ch <= "\u077F" for ch in s)
+  if not has_arabic:
+    return s
+  try:
+    reshaped = arabic_reshaper.reshape(s)
+    return get_display(reshaped)
+  except Exception:
+    return s
+
+
+
+
+
+
+#---------------------------------------------------
 # إعدادات الصفحة
 st.set_page_config(
     page_title="Clean & Care - Stundenzettel", page_icon="📋", layout="wide"
@@ -894,27 +939,51 @@ def generate_summary_pdf(month_str, year_val, df, total_hours):
 
 def generate_tickets_pdf(month_str, year_val, df, total_hours):
   buffer = io.BytesIO()
-  doc = SimpleDocTemplate(buffer, pagesize=A4, rightMargin=30, leftMargin=30, topMargin=30, bottomMargin=30)
+  doc = SimpleDocTemplate(
+      buffer,
+      pagesize=A4,
+      rightMargin=30,
+      leftMargin=30,
+      topMargin=30,
+      bottomMargin=30,
+  )
   elements = []
   styles = getSampleStyleSheet()
-  title_style = ParagraphStyle('TitleStyle', parent=styles['Heading1'], fontSize=14, leading=18, textColor=colors.HexColor("#111111"))
 
-  elements.append(Paragraph("<b>CLEAN & CARE GmbH - Einsatz-Tickets Bericht</b>", title_style))
-  elements.append(Paragraph("Am Messezentrum 6, 5020 Salzburg", styles['Normal']))
+  title_style = ParagraphStyle(
+      'TitleStyle',
+      parent=styles['Heading1'],
+      fontName=PDF_FONT_NAME,
+      fontSize=14,
+      leading=18,
+      textColor=colors.HexColor("#111111"),
+  )
+  normal_ar_style = ParagraphStyle(
+      'NormalAr',
+      parent=styles['Normal'],
+      fontName=PDF_FONT_NAME,
+      fontSize=10,
+      leading=13,
+  )
+
+  elements.append(Paragraph(shape_ar("CLEAN & CARE GmbH - Einsatz-Tickets Bericht"), title_style))
+  elements.append(Paragraph(shape_ar("Am Messezentrum 6, 5020 Salzburg"), normal_ar_style))
   elements.append(Spacer(1, 15))
-  elements.append(Paragraph(f"<b>Monat:</b> {month_str} {year_val}", styles['Normal']))
+  elements.append(Paragraph(shape_ar(f"Monat: {month_str} {year_val}"), normal_ar_style))
   elements.append(Spacer(1, 15))
 
-  table_data = [["Nr.", "Ticket", "Beginn", "Ende", "Bemerkung", "Stunden"]]
+  headers = [shape_ar(h) for h in ["Nr.", "Ticket", "Beginn", "Ende", "Bemerkung", "Stunden"]]
+  table_data = [headers]
 
   row_counter = 1
   for _, row in df.iterrows():
     for i in range(1, 5):
       b_str = str(row.get(f"T{i}_Beginn", "")).strip()
       e_str = str(row.get(f"T{i}_Ende", "")).strip()
-      bem_str = str(row.get(f"T{i}_Bemerkung", "")).strip()
+      bem_raw = row.get(f"T{i}_Bemerkung", "")
+      bem_str = "" if pd.isna(bem_raw) or str(bem_raw).strip().lower() in ("nan", "none") else str(bem_raw).strip()
 
-      if b_str and e_str and b_str != "nan" and e_str != "nan":
+      if b_str and e_str and b_str.lower() != "nan" and e_str.lower() != "nan":
         net_h = 0.0
         for fmt in ("%H:%M", "%H.%M", "%H"):
           try:
@@ -932,31 +1001,40 @@ def generate_tickets_pdf(month_str, year_val, df, total_hours):
         hrs_cell = f"{_fmt_hrs_or_blank(net_h)} St." if net_h > 0 else ""
         table_data.append([
             str(row_counter),
-            f"Ticket {i}",
-            b_str,
-            e_str,
-            bem_str,
-            hrs_cell
+            shape_ar(f"Ticket {i}"),
+            shape_ar(b_str),
+            shape_ar(e_str),
+            shape_ar(bem_str),
+            shape_ar(hrs_cell),
         ])
         row_counter += 1
 
-  table_data.append(["Summe:", "", "", "", "", f"{total_hours:.2f} St."])
+  table_data.append([
+      shape_ar("Summe:"),
+      "",
+      "",
+      "",
+      "",
+      shape_ar(f"{total_hours:.2f} St."),
+  ])
 
   t_pdf = Table(table_data, colWidths=[35, 60, 65, 65, 175, 100])
   t_pdf.setStyle(TableStyle([
       ('BACKGROUND', (0, 0), (-1, 0), colors.HexColor("#e0e0e0")),
       ('ALIGN', (0, 0), (-1, -1), 'CENTER'),
-      ('FONTNAME', (0, 0), (-1, 0), 'Helvetica-Bold'),
+      ('VALIGN', (0, 0), (-1, -1), 'MIDDLE'),
+      ('FONTNAME', (0, 0), (-1, -1), PDF_FONT_NAME),
+      ('FONTSIZE', (0, 0), (-1, -1), 8.5),
       ('BOTTOMPADDING', (0, 0), (-1, 0), 6),
       ('GRID', (0, 0), (-1, -2), 0.5, colors.HexColor("#666666")),
       ('BACKGROUND', (0, -1), (-1, -1), colors.HexColor("#f0f0f0")),
-      ('FONTNAME', (0, -1), (-1, -1), 'Helvetica-Bold'),
       ('GRID', (0, -1), (-1, -1), 1, colors.HexColor("#000000")),
   ]))
   elements.append(t_pdf)
   doc.build(elements)
   buffer.seek(0)
   return buffer.getvalue()
+
 
 #-----------------------------------------------
 #----train--------------------------------------
