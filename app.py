@@ -2547,10 +2547,8 @@ elif page == t["p8"]:
     with emp_m3:
       st.metric("Gesamtsumme:", f"{total_trains_sum:.2f} St.")
 
-
-
   # ==========================================================
-  # Zugstunden nach Stadt + Mitarbeiter-Tabelle
+  # Zugstunden nach Stadt + Mitarbeiter-Tabelle (nur aktive)
   # ==========================================================
   st.markdown("---")
   st.subheader(f"Zugstunden nach Stadt ({train_month} {int(train_year)})")
@@ -2601,6 +2599,8 @@ elif page == t["p8"]:
 
     for emp_name in city_emp_list:
       d_val, n_val, t_val = emp_hours_map.get(emp_name, (0.0, 0.0, 0.0))
+      if t_val <= 0:
+        continue
       all_workers_day_sum += d_val
       all_workers_night_sum += n_val
       all_workers_total_sum += t_val
@@ -2619,7 +2619,7 @@ elif page == t["p8"]:
       df_city_workers = pd.DataFrame(workers_summary_rows)
       st.dataframe(df_city_workers, use_container_width=True, hide_index=True)
     else:
-      st.info("Keine Mitarbeiter in dieser Stadt vorhanden.")
+      st.info("Keine aktiven Zugstunden für Mitarbeiter in dieser Stadt vorhanden.")
 
     st.markdown(f"#### Gesamtsumme ({clean_city})")
     tot_c1, tot_c2, tot_c3 = st.columns(3)
