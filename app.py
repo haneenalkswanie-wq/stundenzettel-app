@@ -3086,7 +3086,7 @@ elif page == t["p11"]:
         def _calc_net_hrs(start_s, end_s, pause_s=""):
             s1 = str(start_s or "").strip()
             s2 = str(end_s or "").strip()
-            if not s1 or not s2 or s1.lower() in ("nan", "none") or s2.lower() in ("nan", "none"):
+            if not s1 or not s2 or s1.lower() in ("nan", "none", "") or s2.lower() in ("nan", "none", ""):
                 return 0.0
             for fmt in ("%H:%M", "%H.%M", "%H"):
                 try:
@@ -3108,6 +3108,31 @@ elif page == t["p11"]:
                 except Exception:
                     continue
             return 0.0
+
+        def _extract_train_day_night_hrs(df_obj):
+            """ترجع (ساعات_النهار_1_3, ساعات_الليل_4_5, المجموع_القطار) بدقة بدون تكرار."""
+            t_day = 0.0
+            t_night = 0.0
+            if df_obj is None or df_obj.empty:
+                return 0.0, 0.0, 0.0
+
+            for _, r_t in df_obj.iterrows():
+                # قطارات النهار: 1 - 2 - 3
+                for idx_d in (1, 2, 3):
+                    d_val = _calc_net_hrs(r_t.get(f"Von {idx_d}", ""), r_t.get(f"Bis {idx_d}", ""), "")
+                    if d_val > 0:
+                        t_day += d_val
+
+                # قطارات الليل: 4 - 5
+                for idx_n in (4, 5):
+                    n_val = _calc_net_hrs(r_t.get(f"Von {idx_n}", ""), r_t.get(f"Bis {idx_n}", ""), "")
+                    if n_val > 0:
+                        t_night += n_val
+
+            t_day = round(t_day, 2)
+            t_night = round(t_night, 2)
+            t_total = round(t_day + t_night, 2)
+            return t_day, t_night, t_total
 
         dh_df = pd.DataFrame()
         try:
@@ -3282,7 +3307,7 @@ elif page == t["p11"]:
             final_sum_val = 0.0
             st.info("Keine Stunden für diesen Mitarbeiter in diesem Monat gefunden.")
 
-        # حساب مجموع ساعات الليل (Zug 2) فقط للعمال المشتغلين بالقطار في المدينة المختارة
+        # حساب مجموع ساعات الليل (قطارات 4-5 / Zug 2) فقط للعمال المشتغلين بالقطار في المدينة
         city_emp_set = {str(e).strip() for e in city_emps if str(e).strip()}
         active_train_night_sum = 0.0
         try:
@@ -3297,10 +3322,13 @@ elif page == t["p11"]:
         except Exception:
             p11_train_rows = []
 
+        seen_train_emps = set()
         for t_row in p11_train_rows:
             emp_n = str(t_row.get("emp") or "").strip()
-            if emp_n not in city_emp_set:
+            if not emp_n or emp_n not in city_emp_set or emp_n in seen_train_emps:
                 continue
+            seen_train_emps.add(emp_n)
+
             raw_c = t_row.get("content")
             if not raw_c:
                 continue
@@ -3310,17 +3338,7 @@ elif page == t["p11"]:
                 if df_t.empty:
                     continue
 
-                emp_train_total = 0.0
-                emp_train_night = 0.0
-                for _, r_t in df_t.iterrows():
-                    for idx_d in (1, 2, 3):
-                        emp_train_total += _calc_net_hrs(r_t.get(f"Von {idx_d}", ""), r_t.get(f"Bis {idx_d}", ""), "")
-                    for idx_n in (4, 5):
-                        n_h = _calc_net_hrs(r_t.get(f"Von {idx_n}", ""), r_t.get(f"Bis {idx_n}", ""), "")
-                        emp_train_total += n_h
-                        emp_train_night += n_h
-
-                # يُحتسب فقط إذا كان العامل مشتغلاً بالقطار فعلاً في هذا الشهر
+                _, emp_train_night, emp_train_total = _extract_train_day_night_hrs(df_t)
                 if emp_train_total > 0:
                     active_train_night_sum += emp_train_night
             except Exception:
