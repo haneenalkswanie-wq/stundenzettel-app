@@ -2333,6 +2333,9 @@ elif page == t["p7"]:
 # الصفحة الثامنة: جدول القطارات (Zug-Fahrten) - مربوطة بالمدن
 # ---------------------------------------------------------
 elif page == t["p8"]:
+    import calendar
+    from datetime import timedelta
+
     st.title("🚆 Clean & Care GmbH - Zug-Fahrten")
     st.markdown("**Am Messezentrum 6, 5020 Salzburg**")
 
@@ -2356,24 +2359,55 @@ elif page == t["p8"]:
             else st.warning("Keine Mitarbeiter in dieser Stadt")
         )
 
+    def _calc_slot_hours(v_val, b_val):
+        v_str = str(v_val or "").strip()
+        b_str = str(b_val or "").strip()
+        if not v_str or not b_str or v_str.lower() in ("nan", "none") or b_str.lower() in ("nan", "none"):
+            return 0.0
+        for fmt in ("%H:%M", "%H.%M", "%H"):
+            try:
+                t1 = datetime.strptime(v_str.replace(".", ":"), fmt)
+                t2 = datetime.strptime(b_str.replace(".", ":"), fmt)
+                if t2 < t1:
+                    t2 += timedelta(days=1)
+                diff = (t2 - t1).total_seconds() / 3600.0
+                return diff if diff > 0 else 0.0
+            except Exception:
+                continue
+        return 0.0
+
+    def _extract_day_night_from_df(df_obj):
+        d_sum = 0.0
+        n_sum = 0.0
+        if df_obj is None or df_obj.empty:
+            return 0.0, 0.0, 0.0
+        for _, r in df_obj.iterrows():
+            # قطارات 1 - 2 - 3 => نهار
+            for idx in (1, 2, 3):
+                d_sum += _calc_slot_hours(r.get(f"Von {idx}", ""), r.get(f"Bis {idx}", ""))
+            # قطارات 4 - 5 => ليل
+            for idx in (4, 5):
+                n_sum += _calc_slot_hours(r.get(f"Von {idx}", ""), r.get(f"Bis {idx}", ""))
+        d_sum = round(d_sum, 2)
+        n_sum = round(n_sum, 2)
+        t_sum = round(d_sum + n_sum, 2)
+        return d_sum, n_sum, t_sum
+
+    months_map_de = {
+        "Januar": 1, "Februar": 2, "März": 3, "April": 4,
+        "Mai": 5, "Juni": 6, "Juli": 7, "August": 8,
+        "September": 9, "Oktober": 10, "November": 11, "Dezember": 12
+    }
+    m_num = months_map_de.get(train_month, 10)
+    try:
+        days_count = calendar.monthrange(int(train_year), m_num)[1]
+    except Exception:
+        days_count = 31
+
     if city_employees and train_emp:
         st.subheader(f"Zug-Fahrten für: {train_emp} ({train_month} {train_year})")
 
         trains_options = ["", "Zug 1", "Zug 2", "Zug 3", "Zug 4", "Zug 5"]
-
-        import calendar
-        from datetime import timedelta
-
-        months_map_de = {
-            "Januar": 1, "Februar": 2, "März": 3, "April": 4,
-            "Mai": 5, "Juni": 6, "Juli": 7, "August": 8,
-            "September": 9, "Oktober": 10, "November": 11, "Dezember": 12
-        }
-        m_num = months_map_de.get(train_month, 10)
-        try:
-            days_count = calendar.monthrange(int(train_year), m_num)[1]
-        except Exception:
-            days_count = 31
 
         existing_data = []
         try:
@@ -2404,8 +2438,12 @@ elif page == t["p8"]:
                     default_trains_df[f"Von {i}"] = ""
                 if f"Bis {i}" not in default_trains_df.columns:
                     default_trains_df[f"Bis {i}"] = ""
-                if f"Verspätung {i}" not in default_trains_df.columns:
-                    default_trains_df[f"Verspätung {i}"] = 0
+            if "Tagstunden" not in default_trains_df.columns:
+                default_trains_df["Tagstunden"] = 0.0
+            if "Nachtstunden" not in default_trains_df.columns:
+                default_trains_df["Nachtstunden"] = 0.0
+            if "Gesamtstunden" not in default_trains_df.columns:
+                default_trains_df["Gesamtstunden"] = 0.0
         else:
             trains_rows = []
             for day in range(1, days_count + 1):
@@ -2414,6 +2452,8 @@ elif page == t["p8"]:
                     row_data[f"Zug {i}"] = ""
                     row_data[f"Von {i}"] = ""
                     row_data[f"Bis {i}"] = ""
+                row_data["Tagstunden"] = 0.0
+                row_data["Nachtstunden"] = 0.0
                 row_data["Gesamtstunden"] = 0.0
                 trains_rows.append(row_data)
             default_trains_df = pd.DataFrame(trains_rows)
@@ -2434,33 +2474,34 @@ elif page == t["p8"]:
 
         edited_trains_df = edited_trains_df.astype(object)
 
+        emp_day_sum = 0.0
+        emp_night_sum = 0.0
         total_trains_sum = 0.0
+
         for index, row in edited_trains_df.iterrows():
-            day_total_hrs = 0.0
-            for i in range(1, 6):
-                v_str = str(row.get(f"Von {i}", "")).strip()
-                b_str = str(row.get(f"Bis {i}", "")).strip()
+            day_part_hrs = 0.0
+            night_part_hrs = 0.0
 
-                if v_str and b_str and v_str.lower() not in ("nan", "none") and b_str.lower() not in ("nan", "none"):
-                    for fmt in ("%H:%M", "%H.%M", "%H"):
-                        try:
-                            t1 = datetime.strptime(v_str.replace(".", ":"), fmt)
-                            t2 = datetime.strptime(b_str.replace(".", ":"), fmt)
+            for i in (1, 2, 3):
+                day_part_hrs += _calc_slot_hours(row.get(f"Von {i}", ""), row.get(f"Bis {i}", ""))
 
-                            if t2 < t1:
-                                t2 += timedelta(days=1)
+            for i in (4, 5):
+                night_part_hrs += _calc_slot_hours(row.get(f"Von {i}", ""), row.get(f"Bis {i}", ""))
 
-                            diff = (t2 - t1).total_seconds() / 3600.0
-                            if diff > 0:
-                                day_total_hrs += diff
-                            break
-                        except Exception:
-                            continue
+            row_total = day_part_hrs + night_part_hrs
+            emp_day_sum += day_part_hrs
+            emp_night_sum += night_part_hrs
+            total_trains_sum += row_total
 
-            total_trains_sum += day_total_hrs
-            edited_trains_df.at[index, "Gesamtstunden"] = round(day_total_hrs, 2)
+            edited_trains_df.at[index, "Tagstunden"] = round(day_part_hrs, 2)
+            edited_trains_df.at[index, "Nachtstunden"] = round(night_part_hrs, 2)
+            edited_trains_df.at[index, "Gesamtstunden"] = round(row_total, 2)
 
-        col_b1, col_b2, col_b3 = st.columns([1.5, 1.5, 1])
+        emp_day_sum = round(emp_day_sum, 2)
+        emp_night_sum = round(emp_night_sum, 2)
+        total_trains_sum = round(total_trains_sum, 2)
+
+        col_b1, col_b2 = st.columns([1.5, 1.5])
 
         with col_b1:
             if st.button("💾 Speichern / حفظ ساعات القطار", type="primary", key="save_trains_btn"):
@@ -2487,8 +2528,97 @@ elif page == t["p8"]:
                 mime="application/pdf",
                 key="p8_trains_pdf_btn"
             )
-        with col_b3:
-            st.metric("Gesamtsumme:", f"{total_trains_sum:.2f} St.")
+
+        # ملخص ساعات العامل: نهار (1-3) + ليل (4-5) + المجموع الكامل
+        st.markdown("#### 👤 ملخص ساعات العامل / Mitarbeiter-Übersicht")
+        emp_m1, emp_m2, emp_m3 = st.columns(3)
+        with emp_m1:
+            st.metric("☀️ ساعات النهار (1–3):", f"{emp_day_sum:.2f} St.")
+        with emp_m2:
+            st.metric("🌙 ساعات الليل (4–5):", f"{emp_night_sum:.2f} St.")
+        with emp_m3:
+            st.metric("📊 المجموع الكامل / Gesamtsumme:", f"{total_trains_sum:.2f} St.")
+
+    # ==========================================================
+    # 🏙️ مجموع ساعات القطار حسب المدينة المختارة + جدول العمال
+    # ==========================================================
+    st.markdown("---")
+    st.subheader(f"🏙️ Zugstunden nach Stadt ({train_month} {int(train_year)})")
+
+    cities_for_trains = [""] + load_cities()
+    selected_train_city = st.selectbox(
+        "Stadt auswählen / اختر المدينة:",
+        cities_for_trains,
+        key="p8_city_summary_select"
+    )
+
+    if selected_train_city:
+        clean_city = str(selected_train_city).strip()
+        city_emp_list = [str(e).strip() for e in get_employees_by_city(clean_city) if str(e).strip()]
+
+        try:
+            res_all_trains = (
+                supabase.table("trains_data")
+                .select("emp, content")
+                .eq("month", train_month)
+                .eq("year", int(train_year))
+                .execute()
+            )
+            month_train_rows = res_all_trains.data if res_all_trains.data else []
+        except Exception:
+            month_train_rows = []
+
+        emp_hours_map = {}
+        for t_row in month_train_rows:
+            emp_n = str(t_row.get("emp") or "").strip()
+            if not emp_n:
+                continue
+            raw_c = t_row.get("content")
+            if not raw_c:
+                continue
+            try:
+                parsed_c = json.loads(raw_c) if isinstance(raw_c, str) else raw_c
+                df_c = pd.DataFrame(parsed_c)
+                d_h, n_h, t_h = _extract_day_night_from_df(df_c)
+                emp_hours_map[emp_n] = (d_h, n_h, t_h)
+            except Exception:
+                pass
+
+        workers_summary_rows = []
+        all_workers_day_sum = 0.0
+        all_workers_night_sum = 0.0
+        all_workers_total_sum = 0.0
+
+        for emp_name in city_emp_list:
+            d_val, n_val, t_val = emp_hours_map.get(emp_name, (0.0, 0.0, 0.0))
+            all_workers_day_sum += d_val
+            all_workers_night_sum += n_val
+            all_workers_total_sum += t_val
+            workers_summary_rows.append({
+                "العامل / Mitarbeiter": emp_name,
+                "ساعات النهار (1–3)": f"{d_val:.2f} St.",
+                "ساعات الليل (4–5)": f"{n_val:.2f} St.",
+                "المجموع الكامل": f"{t_val:.2f} St.",
+            })
+
+        all_workers_day_sum = round(all_workers_day_sum, 2)
+        all_workers_night_sum = round(all_workers_night_sum, 2)
+        all_workers_total_sum = round(all_workers_total_sum, 2)
+
+        if workers_summary_rows:
+            df_city_workers = pd.DataFrame(workers_summary_rows)
+            st.dataframe(df_city_workers, use_container_width=True, hide_index=True)
+        else:
+            st.info("لا يوجد عمال مسجلون في هذه المدينة.")
+
+        st.markdown(f"#### 📌 المجموع العام لمدينة ({clean_city})")
+        tot_c1, tot_c2, tot_c3 = st.columns(3)
+        with tot_c1:
+            st.metric("☀️ مجموع ساعات النهار لكل العمال:", f"{all_workers_day_sum:.2f} St.")
+        with tot_c2:
+            st.metric("🌙 مجموع ساعات الليل لكل العمال:", f"{all_workers_night_sum:.2f} St.")
+        with tot_c3:
+            st.metric("🕒 مجموع الساعات الكامل:", f"{all_workers_total_sum:.2f} St.")
 
     # ==========================================================
     # 🏙️ مجموع ساعات القطار حسب المدينة المختارة فقط
@@ -3058,7 +3188,7 @@ elif page == t["p11"]:
     except Exception:
       tr_df = pd.DataFrame()
 
-    # تجميع إدخالات كل يوم: (اسم المكان أو رقم القطار أو فارغ ""، صافي الساعات)
+    # تجميع إدخالات كل يوم: (اسم المكان أو Zug 1 للنهار / Zug 2 لليل، صافي الساعات)
     day_entries = {d: [] for d in range(1, days_cnt + 1)}
     all_worked_labels = []
     seen_labels = set()
@@ -3089,25 +3219,30 @@ elif page == t["p11"]:
         except Exception:
           continue
         if 1 <= d_num <= days_cnt:
-          day_train_sum = 0.0
-          zug_label = ""
-          for i in range(1, 6):
-            hrs_t = _calc_net_hrs(r.get(f"Von {i}", ""), r.get(f"Bis {i}", ""), "")
-            if hrs_t > 0:
-              day_train_sum += hrs_t
-              if not zug_label:
-                z_raw = str(r.get(f"Zug {i}", "") or "").strip()
-                zug_label = z_raw if z_raw and z_raw.lower() not in ("nan", "none") else ""
-          if day_train_sum == 0.0 and "Gesamtstunden" in tr_df.columns:
-            g_val = float(pd.to_numeric(r.get("Gesamtstunden", 0.0), errors="coerce") or 0.0)
-            if g_val > 0:
-              day_train_sum = g_val
-          if day_train_sum > 0:
-            day_train_sum = round(day_train_sum, 2)
-            day_entries[d_num].append((zug_label, day_train_sum))
-            if zug_label and zug_label not in seen_labels:
-              seen_labels.add(zug_label)
-              all_worked_labels.append(zug_label)
+          day_train_day_hrs = 0.0
+          day_train_night_hrs = 0.0
+
+          # ساعات النهار: قطارات 1 - 2 - 3 => Zug 1
+          for i in (1, 2, 3):
+            day_train_day_hrs += _calc_net_hrs(r.get(f"Von {i}", ""), r.get(f"Bis {i}", ""), "")
+
+          # ساعات الليل: قطارات 4 - 5 => Zug 2
+          for i in (4, 5):
+            day_train_night_hrs += _calc_net_hrs(r.get(f"Von {i}", ""), r.get(f"Bis {i}", ""), "")
+
+          if day_train_day_hrs > 0:
+            d_hrs_rounded = round(day_train_day_hrs, 2)
+            day_entries[d_num].append(("Zug 1", d_hrs_rounded))
+            if "Zug 1" not in seen_labels:
+              seen_labels.add("Zug 1")
+              all_worked_labels.append("Zug 1")
+
+          if day_train_night_hrs > 0:
+            n_hrs_rounded = round(day_train_night_hrs, 2)
+            day_entries[d_num].append(("Zug 2", n_hrs_rounded))
+            if "Zug 2" not in seen_labels:
+              seen_labels.add("Zug 2")
+              all_worked_labels.append("Zug 2")
 
     # أقصى عدد إدخالات في يوم واحد لتحديد عدد الأعمدة بالعرض فقط
     max_slots = max((len(v) for v in day_entries.values()), default=0)
@@ -3153,7 +3288,7 @@ elif page == t["p11"]:
     if max_slots > 0 and table_rows:
       combo_df = pd.DataFrame(table_rows)
 
-      place_select_options = [""] + sorted(set(load_places() + all_worked_labels))
+      place_select_options = [""] + sorted(set(load_places() + all_worked_labels + ["Zug 1", "Zug 2"]))
       col_cfg = {}
       disabled_cols = ["Datum", "Wochentag", "Gesamt"]
       for slot_idx in range(1, max_slots + 1):
