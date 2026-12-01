@@ -544,6 +544,71 @@ def remove_place_from_cities(place_name, cities_to_remove):
   except Exception:
     pass
 
+
+# ضعي هذا الكود بجانب الدوال المساعدة مثل load_cities() وقبل بداية الصفحات (if page == ...)
+
+
+def get_emp_month_max_hours(
+    emp_name, month_name, year_int, fallback_default=0.0
+):
+  e_clean = str(emp_name or "").strip()
+  m_clean = str(month_name or "").strip()
+  if not e_clean or not m_clean:
+    return float(fallback_default or 0.0)
+
+  try:
+    res = (
+        supabase.table("employee_monthly_hours")
+        .select("max_hours")
+        .eq("emp_name", e_clean)
+        .eq("month", m_clean)
+        .eq("year", int(year_int))
+        .limit(1)
+        .execute()
+    )
+    if res.data and res.data[0].get("max_hours") is not None:
+      return float(res.data[0]["max_hours"])
+  except Exception:
+    pass
+
+  # إذا لم يُسجل للشهر بعد، نأخذ القيمة الافتراضية من جدول employees
+  try:
+    res_emp = (
+        supabase.table("employees")
+        .select("max_hours")
+        .eq("name", e_clean)
+        .limit(1)
+        .execute()
+    )
+    if res_emp.data and res_emp.data[0].get("max_hours") is not None:
+      return float(res_emp.data[0]["max_hours"])
+  except Exception:
+    pass
+
+  return float(fallback_default or 0.0)
+
+
+def upsert_emp_month_max_hours(emp_name, month_name, year_int, hours_val):
+  e_clean = str(emp_name or "").strip()
+  m_clean = str(month_name or "").strip()
+  if not e_clean or not m_clean:
+    return False
+  try:
+    supabase.table("employee_monthly_hours").upsert(
+        {
+            "emp_name": e_clean,
+            "month": m_clean,
+            "year": int(year_int),
+            "max_hours": float(hours_val),
+        },
+        on_conflict="emp_name,month,year",
+    ).execute()
+    return True
+  except Exception:
+    return False
+
+
+
 # ---------------------------------------------------------
 # نظام لغة القائمة الجانبية
 # ---------------------------------------------------------
@@ -1937,11 +2002,15 @@ elif page == t["p4"]:
 # ---------------------------------------------------------
 elif page == t["p5"]:
   st.title("👥 Clean & Care GmbH - Mitarbeiter- & Städteverwaltung")
-  
+
   employees_list = load_employees()
   cities_list = load_cities()
 
-  tab1, tab2 = st.tabs(["Mitarbeiterverwaltung & Stadtzuweisung", "Städte verwalten"])
+  tab1, tab2, tab3 = st.tabs([
+      "Mitarbeiterverwaltung & Stadtzuweisung",
+      "Städte verwalten",
+      "Monatsstunden verwalten",
+  ])
 
   with tab1:
     if employees_list and cities_list:
@@ -1949,52 +2018,82 @@ elif page == t["p5"]:
       # 1. قسم ربط المدينة (تحديث المدينة فقط دون لمس max_hours)
       # ---------------------------------------------------------
       st.subheader("Mitarbeiter-Stadtzuweisung")
-      selected_emp_for_city = st.selectbox("Mitarbeiter auswählen:", employees_list, key="assign_emp_city")
-      
+      selected_emp_for_city = st.selectbox(
+          "Mitarbeiter auswählen:", employees_list, key="assign_emp_city"
+      )
+
       current_city = get_employee_city(selected_emp_for_city)
-      current_city_index = cities_list.index(current_city) if current_city in cities_list else 0
-      
-      assigned_city = st.selectbox("Stadt auswählen:", cities_list, index=current_city_index, key="assign_city")
-      
+      current_city_index = (
+          cities_list.index(current_city) if current_city in cities_list else 0
+      )
+
+      assigned_city = st.selectbox(
+          "Stadt auswählen:",
+          cities_list,
+          index=current_city_index,
+          key="assign_city",
+      )
+
       if st.button("Stadtzuweisung speichern"):
         clean_emp = selected_emp_for_city.strip()
         set_employee_city(clean_emp, assigned_city)
         try:
-            res_upd = supabase.table("employees").update({"city": assigned_city}).eq("name", clean_emp).execute()
-            if not res_upd.data:
-                supabase.table("employees").insert({"name": clean_emp, "city": assigned_city}).execute()
+          res_upd = (
+              supabase.table("employees")
+              .update({"city": assigned_city})
+              .eq("name", clean_emp)
+              .execute()
+          )
+          if not res_upd.data:
+            supabase.table("employees").insert(
+                {"name": clean_emp, "city": assigned_city}
+            ).execute()
         except Exception as e:
-            st.warning(f"Hinweis zur Datenbank-Synchronisierung: {e}")
-        st.success(f"Mitarbeiter {clean_emp} wurde erfolgreich der Stadt {assigned_city} zugewiesen!")
+          st.warning(f"Hinweis zur Datenbank-Synchronisierung: {e}")
+        st.success(
+            f"Mitarbeiter {clean_emp} wurde erfolgreich der Stadt"
+            f" {assigned_city} zugewiesen!"
+        )
         st.rerun()
 
     st.markdown("---")
     # ---------------------------------------------------------
-    # 2. إضافة عامل جديد (الاسم + المدينة فقط، والساعات تُدار من Supabase)
+    # 2. إضافة عامل جديد (الاسم + المدينة فقط)
     # ---------------------------------------------------------
     st.subheader("Neuen Mitarbeiter hinzufügen")
     new_emp_name = st.text_input("Name des Mitarbeiters:")
-    default_emp_city = st.selectbox("Hauptstadt für neuen Mitarbeiter:", cities_list, key="new_emp_city")
-    
+    default_emp_city = st.selectbox(
+        "Hauptstadt für neuen Mitarbeiter:", cities_list, key="new_emp_city"
+    )
+
     if st.button("Mitarbeiter hinzufügen", key="add_emp_btn"):
       clean_new_emp = new_emp_name.strip()
       if clean_new_emp and clean_new_emp not in employees_list:
         employees_list.append(clean_new_emp)
         save_employees(employees_list)
         set_employee_city(clean_new_emp, default_emp_city)
-        
+
         try:
-            res_chk = supabase.table("employees").select("name").eq("name", clean_new_emp).limit(1).execute()
-            if not res_chk.data:
-                supabase.table("employees").insert({
-                    "name": clean_new_emp,
-                    "city": default_emp_city
-                }).execute()
-            else:
-                supabase.table("employees").update({"city": default_emp_city}).eq("name", clean_new_emp).execute()
+          res_chk = (
+              supabase.table("employees")
+              .select("name")
+              .eq("name", clean_new_emp)
+              .limit(1)
+              .execute()
+          )
+          if not res_chk.data:
+            supabase.table("employees").insert(
+                {"name": clean_new_emp, "city": default_emp_city}
+            ).execute()
+          else:
+            supabase.table("employees").update({"city": default_emp_city}).eq(
+                "name", clean_new_emp
+            ).execute()
         except Exception as e:
-            st.warning(f"Mitarbeiter lokal gespeichert, aber DB-Eintrag prüfen: {e}")
-        
+          st.warning(
+              f"Mitarbeiter lokal gespeichert, aber DB-Eintrag prüfen: {e}"
+          )
+
         st.success(f"Mitarbeiter {clean_new_emp} erfolgreich hinzugefügt!")
         st.rerun()
 
@@ -2004,16 +2103,22 @@ elif page == t["p5"]:
     # ---------------------------------------------------------
     st.subheader("Mitarbeiter löschen")
     if len(employees_list) > 0:
-      emp_to_delete = st.selectbox("Mitarbeiter auswählen zum Löschen:", employees_list, key="del_emp_select")
+      emp_to_delete = st.selectbox(
+          "Mitarbeiter auswählen zum Löschen:",
+          employees_list,
+          key="del_emp_select",
+      )
       if st.button("Mitarbeiter löschen", key="del_emp_btn"):
         if len(employees_list) > 1:
           clean_del_emp = emp_to_delete.strip()
           employees_list.remove(emp_to_delete)
           save_employees(employees_list)
           try:
-              supabase.table("employees").delete().eq("name", clean_del_emp).execute()
+            supabase.table("employees").delete().eq(
+                "name", clean_del_emp
+            ).execute()
           except Exception:
-              pass
+            pass
           st.success("Mitarbeiter erfolgreich gelöscht!")
           st.rerun()
         else:
@@ -2032,7 +2137,9 @@ elif page == t["p5"]:
 
     st.markdown("---")
     if len(cities_list) > 0:
-      city_to_delete = st.selectbox("Stadt zum Löschen auswählen:", cities_list, key="del_city_select")
+      city_to_delete = st.selectbox(
+          "Stadt zum Löschen auswählen:", cities_list, key="del_city_select"
+      )
       if st.button("Stadt löschen", key="del_city_btn"):
         if len(cities_list) > 1:
           cities_list.remove(city_to_delete)
@@ -2041,6 +2148,132 @@ elif page == t["p5"]:
           st.rerun()
         else:
           st.warning("Es muss mindestens eine Stadt bleiben.")
+
+  with tab3:
+    st.subheader("Monatsstunden (Soll-Stunden) pro Monat verwalten")
+
+    col_m3, col_y3 = st.columns(2)
+    with col_m3:
+      sel_m_p5 = st.selectbox(
+          t["month_label"],
+          months_list_de,
+          index=default_month_index,
+          key="p5_tab3_month",
+      )
+    with col_y3:
+      sel_y_p5 = st.selectbox(
+          t["year_label"],
+          years_list,
+          index=default_year_index,
+          key="p5_tab3_year",
+      )
+
+    year_p5_int = int(sel_y_p5)
+
+    # جلب القيم الافتراضية من جدول employees
+    emp_base_hours = {}
+    try:
+      res_base = (
+          supabase.table("employees").select("name, max_hours").execute()
+      )
+      for r_b in res_base.data or []:
+        n_b = str(r_b.get("name") or "").strip()
+        if n_b:
+          emp_base_hours[n_b] = float(r_b.get("max_hours") or 0.0)
+    except Exception:
+      pass
+
+    # جلب الساعات المحفوظة لهذا الشهر والسنة تحديداً من employee_monthly_hours
+    month_saved_hours = {}
+    try:
+      res_m_hrs = (
+          supabase.table("employee_monthly_hours")
+          .select("emp_name, max_hours")
+          .eq("month", sel_m_p5)
+          .eq("year", year_p5_int)
+          .execute()
+      )
+      for r_m in res_m_hrs.data or []:
+        n_m = str(r_m.get("emp_name") or "").strip()
+        if n_m:
+          month_saved_hours[n_m] = float(r_m.get("max_hours") or 0.0)
+    except Exception:
+      pass
+
+    # بناء جدول لكل العمال في هذا الشهر
+    monthly_rows = []
+    for emp_item in employees_list:
+      clean_e = str(emp_item).strip()
+      if not clean_e:
+        continue
+      # إذا كان الشهر محفوظاً سابقاً نأخذ قيمته، وإلا نأخذ القيمة الافتراضية من employees
+      current_hrs_val = month_saved_hours.get(
+          clean_e, emp_base_hours.get(clean_e, 0.0)
+      )
+      monthly_rows.append({
+          "Mitarbeiter": clean_e,
+          "Soll-Stunden": round(float(current_hrs_val), 2),
+          "Status": (
+              "Gespeichert"
+              if clean_e in month_saved_hours
+              else "Standard (employees)"
+          ),
+      })
+
+    if monthly_rows:
+      df_monthly_edit = pd.DataFrame(monthly_rows)
+      edited_monthly_df = st.data_editor(
+          df_monthly_edit,
+          num_rows="fixed",
+          use_container_width=True,
+          hide_index=True,
+          disabled=["Mitarbeiter", "Status"],
+          column_config={
+              "Mitarbeiter": st.column_config.TextColumn("Mitarbeiter"),
+              "Soll-Stunden": st.column_config.NumberColumn(
+                  "Soll-Stunden",
+                  min_value=0.0,
+                  step=1.0,
+                  format="%.2f",
+              ),
+              "Status": st.column_config.TextColumn("Status"),
+          },
+          key=f"p5_monthly_hours_editor_{sel_m_p5}_{year_p5_int}",
+      )
+
+      if st.button(
+          f"💾 Monatsstunden für {sel_m_p5} {year_p5_int} speichern",
+          type="primary",
+          key=f"save_all_monthly_hrs_{sel_m_p5}_{year_p5_int}",
+      ):
+        records_to_upsert = []
+        for _, row_m in edited_monthly_df.iterrows():
+          e_name = str(row_m.get("Mitarbeiter") or "").strip()
+          h_val = float(
+              pd.to_numeric(row_m.get("Soll-Stunden"), errors="coerce") or 0.0
+          )
+          if e_name:
+            records_to_upsert.append({
+                "emp_name": e_name,
+                "month": sel_m_p5,
+                "year": year_p5_int,
+                "max_hours": round(h_val, 2),
+            })
+        try:
+          if records_to_upsert:
+            supabase.table("employee_monthly_hours").upsert(
+                records_to_upsert, on_conflict="emp_name,month,year"
+            ).execute()
+          st.success(
+              f"Monatsstunden für {sel_m_p5} {year_p5_int} erfolgreich"
+              " gespeichert!"
+          )
+          st.rerun()
+        except Exception as e:
+          st.error(f"Fehler beim Speichern: {e}")
+    else:
+      st.info("Keine Mitarbeiter vorhanden.")
+
 
 # ---------------------------------------------------------
 # الصفحة السادسة: ملخص الأشهر (Monatsübersicht) - مع خيار "جميع المدن"
