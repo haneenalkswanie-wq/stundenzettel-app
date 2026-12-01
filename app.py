@@ -1488,36 +1488,44 @@ elif page == t["p2"]:
       raw_content_json = None
 
     # ==========================================================
-    # 💡 التحذير وحساب الساعات المتبقية للعامل هذا الشهر
+    # 💡 التحذير وحساب الساعات المتبقية للعامل هذا الشهر (حسب الشهر والسنة)
     # ==========================================================
     try:
-      emp_db_res = (
-          supabase.table("employees")
-          .select("max_hours")
-          .eq("name", clean_emp_name)
-          .limit(1)
-          .execute()
-      )
-      raw_max = emp_db_res.data[0].get("max_hours") if emp_db_res.data else None
-
       emp_current_month_hours = 0.0
       if raw_content_json:
         temp_df = pd.DataFrame(json.loads(raw_content_json))
         if "Gesamtstunden" in temp_df.columns:
-          emp_current_month_hours = pd.to_numeric(temp_df["Gesamtstunden"], errors="coerce").fillna(0.0).sum()
+          emp_current_month_hours = float(
+              pd.to_numeric(temp_df["Gesamtstunden"], errors="coerce").fillna(0.0).sum()
+          )
 
-      if raw_max is not None:
-        emp_max_limit = float(raw_max)
-        remaining_hrs = emp_max_limit - emp_current_month_hours
+      emp_max_limit = get_emp_month_max_hours(
+          clean_emp_name, daily_month, int(daily_year), fallback_default=0.0
+      )
+
+      if emp_max_limit > 0:
+        remaining_hrs = round(emp_max_limit - emp_current_month_hours, 2)
 
         if remaining_hrs <= 0:
-          st.error(f"🚨 تنبيه تجاوز الحد: العامل **{daily_emp}** استهلك كامل ساعاته الشهرية! (أنجز {emp_current_month_hours:.2f} من أصل {emp_max_limit} ساعة).")
+          st.error(
+              f"🚨 تنبيه تجاوز الحد ({daily_month} {int(daily_year)}): العامل **{daily_emp}** "
+              f"استهلك كامل ساعاته الشهرية! (أنجز {emp_current_month_hours:.2f} من أصل {emp_max_limit:.2f} ساعة)."
+          )
         elif remaining_hrs <= 15:
-          st.warning(f"⚠️ تنبيه قرب انتهاء الساعات: العامل **{daily_emp}** عمل {emp_current_month_hours:.2f} ساعة والمتبقي له **{remaining_hrs:.2f}** ساعة فقط.")
+          st.warning(
+              f"⚠️ تنبيه قرب انتهاء الساعات ({daily_month} {int(daily_year)}): العامل **{daily_emp}** "
+              f"عمل {emp_current_month_hours:.2f} ساعة والمتبقي له **{remaining_hrs:.2f}** ساعة فقط."
+          )
         else:
-          st.info(f"💡 حالة ساعات العامل: أنجز {emp_current_month_hours:.2f} ساعة | متبقي له **{remaining_hrs:.2f}** ساعة لكي يصل إلى حده الأقصى ({emp_max_limit} ساعة).")
+          st.info(
+              f"💡 حالة ساعات العامل ({daily_month} {int(daily_year)}): أنجز {emp_current_month_hours:.2f} ساعة | "
+              f"متبقي له **{remaining_hrs:.2f}** ساعة لكي يصل إلى حده الأقصى ({emp_max_limit:.2f} ساعة)."
+          )
       else:
-        st.info(f"💡 حالة ساعات العامل: أنجز {emp_current_month_hours:.2f} ساعة (الحد الأقصى غير محدد في Supabase).")
+        st.info(
+            f"💡 حالة ساعات العامل ({daily_month} {int(daily_year)}): أنجز {emp_current_month_hours:.2f} ساعة "
+            f"(الحد الأقصى لهذا الشهر غير محدد في Supabase)."
+        )
     except Exception:
       pass
     # ==========================================================
@@ -1659,6 +1667,7 @@ elif page == t["p2"]:
         st.rerun()
     with col_d3:
       st.metric(t["sum_label"], f"{total_daily_sum:.2f} St.")
+
 
 # ---------------------------------------------------------
 # الصفحة الثالثة: ملخص ساعات المواقع (Objekt-Stundenübersicht)
@@ -2291,28 +2300,36 @@ elif page == t["p6"]:
     with col2:
         summary_year = st.selectbox(t["year_label"], years_list, index=default_year_index, key="summary_year_select")
 
+    summary_year_int = int(summary_year)
+
     if summary_city == t["all_cities"]:
         allowed_emps = load_employees()
     else:
         allowed_emps = get_employees_by_city(summary_city)
 
-    # 1. جلب الحد الأقصى للساعات لكل عامل من جدول employees في Supabase (بدون فرض 160)
+    # 1. جلب الساعات المحددة لكل عامل لهذا الشهر والسنة تحديداً من employee_monthly_hours
     emp_max_hours_map = {}
     try:
-        emp_res = supabase.table("employees").select("name, max_hours").execute()
-        if emp_res.data:
-            for e in emp_res.data:
-                e_name = e.get("name")
-                e_max = e.get("max_hours")
-                if e_name and e_max is not None:
-                    emp_max_hours_map[str(e_name).strip()] = float(e_max)
+        m_hrs_res = (
+            supabase.table("employee_monthly_hours")
+            .select("emp_name, max_hours")
+            .eq("month", summary_month)
+            .eq("year", summary_year_int)
+            .execute()
+        )
+        if m_hrs_res.data:
+            for m_row in m_hrs_res.data:
+                m_name = str(m_row.get("emp_name") or "").strip()
+                m_max = m_row.get("max_hours")
+                if m_name and m_max is not None:
+                    emp_max_hours_map[m_name] = float(m_max)
     except Exception:
         pass
 
     # 2. جلب الساعات اليومية من جدول daily_hours
     rows = []
     try:
-        res_rows = supabase.table("daily_hours").select("emp, content").eq("month", summary_month).eq("year", int(summary_year)).execute()
+        res_rows = supabase.table("daily_hours").select("emp, content").eq("month", summary_month).eq("year", summary_year_int).execute()
         rows = res_rows.data if res_rows.data else []
     except Exception:
         rows = []
@@ -2321,7 +2338,7 @@ elif page == t["p6"]:
     zug_hours_per_emp = {}
     zug_days_per_emp = {}
     try:
-        zug_res = supabase.table("trains_data").select("emp, content").eq("month", summary_month).eq("year", int(summary_year)).execute()
+        zug_res = supabase.table("trains_data").select("emp, content").eq("month", summary_month).eq("year", summary_year_int).execute()
         zug_rows = zug_res.data if zug_res.data else []
         for z_row in zug_rows:
             z_emp = z_row.get("emp")
