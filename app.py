@@ -2333,343 +2333,302 @@ elif page == t["p7"]:
 # الصفحة الثامنة: جدول القطارات (Zug-Fahrten) - مربوطة بالمدن
 # ---------------------------------------------------------
 elif page == t["p8"]:
-    import calendar
-    from datetime import timedelta
+  import calendar
+  from datetime import timedelta
 
-    st.title("🚆 Clean & Care GmbH - Zug-Fahrten")
-    st.markdown("**Am Messezentrum 6, 5020 Salzburg**")
+  st.title("🚆 Clean & Care GmbH - Zug-Fahrten")
+  st.markdown("**Am Messezentrum 6, 5020 Salzburg**")
 
-    cities_list = load_cities()
+  cities_list = load_cities()
 
-    col_c, col_m, col_y = st.columns(3)
-    with col_c:
-        train_city = st.selectbox(t["city_label"], cities_list, key="train_city_select")
-    with col_m:
-        train_month = st.selectbox(t["month_label"], months_list_de, index=default_month_index, key="train_month_select")
-    with col_y:
-        train_year = st.selectbox(t["year_label"], years_list, index=default_year_index, key="train_year_select")
+  col_c, col_m, col_y = st.columns(3)
+  with col_c:
+    train_city = st.selectbox(t["city_label"], cities_list, key="train_city_select")
+  with col_m:
+    train_month = st.selectbox(t["month_label"], months_list_de, index=default_month_index, key="train_month_select")
+  with col_y:
+    train_year = st.selectbox(t["year_label"], years_list, index=default_year_index, key="train_year_select")
 
-    city_employees = get_employees_by_city(train_city)
+  city_employees = get_employees_by_city(train_city)
 
-    col_emp, _ = st.columns([1, 2])
-    with col_emp:
-        train_emp = (
-            st.selectbox(t["emp_label"], city_employees, key="train_emp_select")
-            if city_employees
-            else st.warning("Keine Mitarbeiter in dieser Stadt")
-        )
+  col_emp, _ = st.columns([1, 2])
+  with col_emp:
+    train_emp = (
+        st.selectbox(t["emp_label"], city_employees, key="train_emp_select")
+        if city_employees
+        else st.warning("Keine Mitarbeiter in dieser Stadt")
+    )
 
-    def _calc_slot_hours(v_val, b_val):
-        v_str = str(v_val or "").strip()
-        b_str = str(b_val or "").strip()
-        if not v_str or not b_str or v_str.lower() in ("nan", "none") or b_str.lower() in ("nan", "none"):
-            return 0.0
-        for fmt in ("%H:%M", "%H.%M", "%H"):
-            try:
-                t1 = datetime.strptime(v_str.replace(".", ":"), fmt)
-                t2 = datetime.strptime(b_str.replace(".", ":"), fmt)
-                if t2 < t1:
-                    t2 += timedelta(days=1)
-                diff = (t2 - t1).total_seconds() / 3600.0
-                return diff if diff > 0 else 0.0
-            except Exception:
-                continue
-        return 0.0
+  def _calc_slot_hours(v_val, b_val):
+    v_str = str(v_val or "").strip()
+    b_str = str(b_val or "").strip()
+    if not v_str or not b_str or v_str.lower() in ("nan", "none") or b_str.lower() in ("nan", "none"):
+      return 0.0
+    for fmt in ("%H:%M", "%H.%M", "%H"):
+      try:
+        t1 = datetime.strptime(v_str.replace(".", ":"), fmt)
+        t2 = datetime.strptime(b_str.replace(".", ":"), fmt)
+        if t2 < t1:
+          t2 += timedelta(days=1)
+        diff = (t2 - t1).total_seconds() / 3600.0
+        return diff if diff > 0 else 0.0
+      except Exception:
+        continue
+    return 0.0
 
-    def _extract_day_night_from_df(df_obj):
-        d_sum = 0.0
-        n_sum = 0.0
-        if df_obj is None or df_obj.empty:
-            return 0.0, 0.0, 0.0
-        for _, r in df_obj.iterrows():
-            # قطارات 1 - 2 - 3 => نهار
-            for idx in (1, 2, 3):
-                d_sum += _calc_slot_hours(r.get(f"Von {idx}", ""), r.get(f"Bis {idx}", ""))
-            # قطارات 4 - 5 => ليل
-            for idx in (4, 5):
-                n_sum += _calc_slot_hours(r.get(f"Von {idx}", ""), r.get(f"Bis {idx}", ""))
-        d_sum = round(d_sum, 2)
-        n_sum = round(n_sum, 2)
-        t_sum = round(d_sum + n_sum, 2)
-        return d_sum, n_sum, t_sum
+  def _extract_day_night_from_df(df_obj):
+    d_sum = 0.0
+    n_sum = 0.0
+    if df_obj is None or df_obj.empty:
+      return 0.0, 0.0, 0.0
+    for _, r in df_obj.iterrows():
+      for idx in (1, 2, 3):
+        d_sum += _calc_slot_hours(r.get(f"Von {idx}", ""), r.get(f"Bis {idx}", ""))
+      for idx in (4, 5):
+        n_sum += _calc_slot_hours(r.get(f"Von {idx}", ""), r.get(f"Bis {idx}", ""))
+    d_sum = round(d_sum, 2)
+    n_sum = round(n_sum, 2)
+    t_sum = round(d_sum + n_sum, 2)
+    return d_sum, n_sum, t_sum
 
-    months_map_de = {
-        "Januar": 1, "Februar": 2, "März": 3, "April": 4,
-        "Mai": 5, "Juni": 6, "Juli": 7, "August": 8,
-        "September": 9, "Oktober": 10, "November": 11, "Dezember": 12
-    }
-    m_num = months_map_de.get(train_month, 10)
+  months_map_de = {
+      "Januar": 1,
+      "Februar": 2,
+      "März": 3,
+      "April": 4,
+      "Mai": 5,
+      "Juni": 6,
+      "Juli": 7,
+      "August": 8,
+      "September": 9,
+      "Oktober": 10,
+      "November": 11,
+      "Dezember": 12,
+  }
+  m_num = months_map_de.get(train_month, 10)
+  try:
+    days_count = calendar.monthrange(int(train_year), m_num)[1]
+  except Exception:
+    days_count = 31
+
+  if city_employees and train_emp:
+    st.subheader(f"Zug-Fahrten für: {train_emp} ({train_month} {train_year})")
+
+    trains_options = ["", "Zug 1", "Zug 2", "Zug 3", "Zug 4", "Zug 5"]
+
+    existing_data = []
     try:
-        days_count = calendar.monthrange(int(train_year), m_num)[1]
-    except Exception:
-        days_count = 31
+      res = (
+          supabase.table("trains_data")
+          .select("*")
+          .eq("emp", train_emp)
+          .eq("month", train_month)
+          .eq("year", int(train_year))
+          .execute()
+      )
+      existing_data = res.data if res.data else []
+    except Exception as e:
+      st.warning(f"Hinweis: {e}")
 
-    if city_employees and train_emp:
-        st.subheader(f"Zug-Fahrten für: {train_emp} ({train_month} {train_year})")
+    saved_df = None
+    if existing_data and "content" in existing_data[0]:
+      try:
+        content_json = json.loads(existing_data[0]["content"])
+        saved_df = pd.DataFrame(content_json)
+      except Exception:
+        pass
 
-        trains_options = ["", "Zug 1", "Zug 2", "Zug 3", "Zug 4", "Zug 5"]
+    if saved_df is not None and not saved_df.empty:
+      default_trains_df = saved_df
+      for i in range(1, 6):
+        if f"Zug {i}" not in default_trains_df.columns:
+          default_trains_df[f"Zug {i}"] = ""
+        if f"Von {i}" not in default_trains_df.columns:
+          default_trains_df[f"Von {i}"] = ""
+        if f"Bis {i}" not in default_trains_df.columns:
+          default_trains_df[f"Bis {i}"] = ""
+      if "Tagstunden" not in default_trains_df.columns:
+        default_trains_df["Tagstunden"] = 0.0
+      if "Nachtstunden" not in default_trains_df.columns:
+        default_trains_df["Nachtstunden"] = 0.0
+      if "Gesamtstunden" not in default_trains_df.columns:
+        default_trains_df["Gesamtstunden"] = 0.0
+    else:
+      trains_rows = []
+      for day in range(1, days_count + 1):
+        row_data = {"Datum": str(day)}
+        for i in range(1, 6):
+          row_data[f"Zug {i}"] = ""
+          row_data[f"Von {i}"] = ""
+          row_data[f"Bis {i}"] = ""
+        row_data["Tagstunden"] = 0.0
+        row_data["Nachtstunden"] = 0.0
+        row_data["Gesamtstunden"] = 0.0
+        trains_rows.append(row_data)
+      default_trains_df = pd.DataFrame(trains_rows)
 
-        existing_data = []
+    edited_trains_df = st.data_editor(
+        default_trains_df,
+        num_rows="fixed",
+        use_container_width=True,
+        key=f"trains_table_{train_emp}_{train_month}_{train_year}",
+        column_config={
+            "Zug 1": st.column_config.SelectboxColumn("Zug 1", options=trains_options),
+            "Zug 2": st.column_config.SelectboxColumn("Zug 2", options=trains_options),
+            "Zug 3": st.column_config.SelectboxColumn("Zug 3", options=trains_options),
+            "Zug 4": st.column_config.SelectboxColumn("Zug 4", options=trains_options),
+            "Zug 5": st.column_config.SelectboxColumn("Zug 5", options=trains_options),
+        },
+    )
+
+    edited_trains_df = edited_trains_df.astype(object)
+
+    emp_day_sum = 0.0
+    emp_night_sum = 0.0
+    total_trains_sum = 0.0
+
+    for index, row in edited_trains_df.iterrows():
+      day_part_hrs = 0.0
+      night_part_hrs = 0.0
+
+      for i in (1, 2, 3):
+        day_part_hrs += _calc_slot_hours(row.get(f"Von {i}", ""), row.get(f"Bis {i}", ""))
+
+      for i in (4, 5):
+        night_part_hrs += _calc_slot_hours(row.get(f"Von {i}", ""), row.get(f"Bis {i}", ""))
+
+      row_total = day_part_hrs + night_part_hrs
+      emp_day_sum += day_part_hrs
+      emp_night_sum += night_part_hrs
+      total_trains_sum += row_total
+
+      edited_trains_df.at[index, "Tagstunden"] = round(day_part_hrs, 2)
+      edited_trains_df.at[index, "Nachtstunden"] = round(night_part_hrs, 2)
+      edited_trains_df.at[index, "Gesamtstunden"] = round(row_total, 2)
+
+    emp_day_sum = round(emp_day_sum, 2)
+    emp_night_sum = round(emp_night_sum, 2)
+    total_trains_sum = round(total_trains_sum, 2)
+
+    col_b1, col_b2 = st.columns([1.5, 1.5])
+
+    with col_b1:
+      if st.button("💾 Speichern", type="primary", key="save_trains_btn"):
         try:
-            res = supabase.table("trains_data")\
-                .select("*")\
-                .eq("emp", train_emp)\
-                .eq("month", train_month)\
-                .eq("year", int(train_year))\
-                .execute()
-            existing_data = res.data if res.data else []
+          content_str = json.dumps(edited_trains_df.to_dict(orient="list"), ensure_ascii=False)
+          supabase.table("trains_data").upsert({
+              "emp": train_emp,
+              "month": train_month,
+              "year": int(train_year),
+              "content": content_str,
+          }).execute()
+          st.success("Zugstunden erfolgreich gespeichert.")
         except Exception as e:
-            st.warning(f"ملاحظة: {e}")
+          st.error(f"Fehler beim Speichern: {e}")
 
-        saved_df = None
-        if existing_data and "content" in existing_data[0]:
-            try:
-                content_json = json.loads(existing_data[0]["content"])
-                saved_df = pd.DataFrame(content_json)
-            except Exception:
-                pass
+    with col_b2:
+      pdf_trains_data = generate_trains_pdf(
+          train_emp, train_city, train_month, int(train_year), edited_trains_df, total_trains_sum
+      )
+      st.download_button(
+          label=t["pdf_btn"],
+          data=pdf_trains_data,
+          file_name=f"Zugstunden_{train_emp}_{train_month}_{int(train_year)}.pdf",
+          mime="application/pdf",
+          key="p8_trains_pdf_btn",
+      )
 
-        if saved_df is not None and not saved_df.empty:
-            default_trains_df = saved_df
-            for i in range(1, 6):
-                if f"Zug {i}" not in default_trains_df.columns:
-                    default_trains_df[f"Zug {i}"] = ""
-                if f"Von {i}" not in default_trains_df.columns:
-                    default_trains_df[f"Von {i}"] = ""
-                if f"Bis {i}" not in default_trains_df.columns:
-                    default_trains_df[f"Bis {i}"] = ""
-            if "Tagstunden" not in default_trains_df.columns:
-                default_trains_df["Tagstunden"] = 0.0
-            if "Nachtstunden" not in default_trains_df.columns:
-                default_trains_df["Nachtstunden"] = 0.0
-            if "Gesamtstunden" not in default_trains_df.columns:
-                default_trains_df["Gesamtstunden"] = 0.0
-        else:
-            trains_rows = []
-            for day in range(1, days_count + 1):
-                row_data = {"Datum": str(day)}
-                for i in range(1, 6):
-                    row_data[f"Zug {i}"] = ""
-                    row_data[f"Von {i}"] = ""
-                    row_data[f"Bis {i}"] = ""
-                row_data["Tagstunden"] = 0.0
-                row_data["Nachtstunden"] = 0.0
-                row_data["Gesamtstunden"] = 0.0
-                trains_rows.append(row_data)
-            default_trains_df = pd.DataFrame(trains_rows)
+    st.markdown("#### Mitarbeiter-Übersicht")
+    emp_m1, emp_m2, emp_m3 = st.columns(3)
+    with emp_m1:
+      st.metric("Tagstunden (1–3):", f"{emp_day_sum:.2f} St.")
+    with emp_m2:
+      st.metric("Nachtstunden (4–5):", f"{emp_night_sum:.2f} St.")
+    with emp_m3:
+      st.metric("Gesamtsumme:", f"{total_trains_sum:.2f} St.")
 
-        edited_trains_df = st.data_editor(
-            default_trains_df,
-            num_rows="fixed",
-            use_container_width=True,
-            key=f"trains_table_{train_emp}_{train_month}_{train_year}",
-            column_config={
-                "Zug 1": st.column_config.SelectboxColumn("Zug 1", options=trains_options),
-                "Zug 2": st.column_config.SelectboxColumn("Zug 2", options=trains_options),
-                "Zug 3": st.column_config.SelectboxColumn("Zug 3", options=trains_options),
-                "Zug 4": st.column_config.SelectboxColumn("Zug 4", options=trains_options),
-                "Zug 5": st.column_config.SelectboxColumn("Zug 5", options=trains_options),
-            }
-        )
 
-        edited_trains_df = edited_trains_df.astype(object)
 
-        emp_day_sum = 0.0
-        emp_night_sum = 0.0
-        total_trains_sum = 0.0
+  # ==========================================================
+  # Zugstunden nach Stadt + Mitarbeiter-Tabelle
+  # ==========================================================
+  st.markdown("---")
+  st.subheader(f"Zugstunden nach Stadt ({train_month} {int(train_year)})")
 
-        for index, row in edited_trains_df.iterrows():
-            day_part_hrs = 0.0
-            night_part_hrs = 0.0
+  cities_for_trains = [""] + load_cities()
+  selected_train_city = st.selectbox(
+      "Stadt auswählen:",
+      cities_for_trains,
+      key="p8_city_workers_summary_select",
+  )
 
-            for i in (1, 2, 3):
-                day_part_hrs += _calc_slot_hours(row.get(f"Von {i}", ""), row.get(f"Bis {i}", ""))
+  if selected_train_city:
+    clean_city = str(selected_train_city).strip()
+    city_emp_list = [str(e).strip() for e in get_employees_by_city(clean_city) if str(e).strip()]
 
-            for i in (4, 5):
-                night_part_hrs += _calc_slot_hours(row.get(f"Von {i}", ""), row.get(f"Bis {i}", ""))
+    try:
+      res_all_trains = (
+          supabase.table("trains_data")
+          .select("emp, content")
+          .eq("month", train_month)
+          .eq("year", int(train_year))
+          .execute()
+      )
+      month_train_rows = res_all_trains.data if res_all_trains.data else []
+    except Exception:
+      month_train_rows = []
 
-            row_total = day_part_hrs + night_part_hrs
-            emp_day_sum += day_part_hrs
-            emp_night_sum += night_part_hrs
-            total_trains_sum += row_total
+    emp_hours_map = {}
+    for t_row in month_train_rows:
+      emp_n = str(t_row.get("emp") or "").strip()
+      if not emp_n:
+        continue
+      raw_c = t_row.get("content")
+      if not raw_c:
+        continue
+      try:
+        parsed_c = json.loads(raw_c) if isinstance(raw_c, str) else raw_c
+        df_c = pd.DataFrame(parsed_c)
+        d_h, n_h, t_h = _extract_day_night_from_df(df_c)
+        emp_hours_map[emp_n] = (d_h, n_h, t_h)
+      except Exception:
+        pass
 
-            edited_trains_df.at[index, "Tagstunden"] = round(day_part_hrs, 2)
-            edited_trains_df.at[index, "Nachtstunden"] = round(night_part_hrs, 2)
-            edited_trains_df.at[index, "Gesamtstunden"] = round(row_total, 2)
+    workers_summary_rows = []
+    all_workers_day_sum = 0.0
+    all_workers_night_sum = 0.0
+    all_workers_total_sum = 0.0
 
-        emp_day_sum = round(emp_day_sum, 2)
-        emp_night_sum = round(emp_night_sum, 2)
-        total_trains_sum = round(total_trains_sum, 2)
+    for emp_name in city_emp_list:
+      d_val, n_val, t_val = emp_hours_map.get(emp_name, (0.0, 0.0, 0.0))
+      all_workers_day_sum += d_val
+      all_workers_night_sum += n_val
+      all_workers_total_sum += t_val
+      workers_summary_rows.append({
+          "Mitarbeiter": emp_name,
+          "Tagstunden (1–3)": f"{d_val:.2f} St.",
+          "Nachtstunden (4–5)": f"{n_val:.2f} St.",
+          "Gesamtstunden": f"{t_val:.2f} St.",
+      })
 
-        col_b1, col_b2 = st.columns([1.5, 1.5])
+    all_workers_day_sum = round(all_workers_day_sum, 2)
+    all_workers_night_sum = round(all_workers_night_sum, 2)
+    all_workers_total_sum = round(all_workers_total_sum, 2)
 
-        with col_b1:
-            if st.button("💾 Speichern / حفظ ساعات القطار", type="primary", key="save_trains_btn"):
-                try:
-                    content_str = json.dumps(edited_trains_df.to_dict(orient="list"), ensure_ascii=False)
-                    supabase.table("trains_data").upsert({
-                        "emp": train_emp,
-                        "month": train_month,
-                        "year": int(train_year),
-                        "content": content_str
-                    }).execute()
-                    st.success("✅ تم حفظ ساعات القطار في جدول trains_data بنجاح!")
-                except Exception as e:
-                    st.error(f"حدث خطأ أثناء الحفظ: {e}")
+    if workers_summary_rows:
+      df_city_workers = pd.DataFrame(workers_summary_rows)
+      st.dataframe(df_city_workers, use_container_width=True, hide_index=True)
+    else:
+      st.info("Keine Mitarbeiter in dieser Stadt vorhanden.")
 
-        with col_b2:
-            pdf_trains_data = generate_trains_pdf(
-                train_emp, train_city, train_month, int(train_year), edited_trains_df, total_trains_sum
-            )
-            st.download_button(
-                label=t["pdf_btn"],
-                data=pdf_trains_data,
-                file_name=f"Zugstunden_{train_emp}_{train_month}_{int(train_year)}.pdf",
-                mime="application/pdf",
-                key="p8_trains_pdf_btn"
-            )
-
-        # ملخص ساعات العامل: نهار (1-3) + ليل (4-5) + المجموع الكامل
-        st.markdown("#### 👤 ملخص ساعات العامل / Mitarbeiter-Übersicht")
-        emp_m1, emp_m2, emp_m3 = st.columns(3)
-        with emp_m1:
-            st.metric("☀️ ساعات النهار (1–3):", f"{emp_day_sum:.2f} St.")
-        with emp_m2:
-            st.metric("🌙 ساعات الليل (4–5):", f"{emp_night_sum:.2f} St.")
-        with emp_m3:
-            st.metric("📊 المجموع الكامل / Gesamtsumme:", f"{total_trains_sum:.2f} St.")
-
-    # ==========================================================
-    # 🏙️ مجموع ساعات القطار حسب المدينة المختارة + جدول العمال
-    # ==========================================================
-    st.markdown("---")
-    st.subheader(f"🏙️ Zugstunden nach Stadt ({train_month} {int(train_year)})")
-
-    cities_for_trains = [""] + load_cities()
-    selected_train_city = st.selectbox(
-        "Stadt auswählen / اختر المدينة:",
-        cities_for_trains,
-        key="p8_city_summary_select"
-    )
-
-    if selected_train_city:
-        clean_city = str(selected_train_city).strip()
-        city_emp_list = [str(e).strip() for e in get_employees_by_city(clean_city) if str(e).strip()]
-
-        try:
-            res_all_trains = (
-                supabase.table("trains_data")
-                .select("emp, content")
-                .eq("month", train_month)
-                .eq("year", int(train_year))
-                .execute()
-            )
-            month_train_rows = res_all_trains.data if res_all_trains.data else []
-        except Exception:
-            month_train_rows = []
-
-        emp_hours_map = {}
-        for t_row in month_train_rows:
-            emp_n = str(t_row.get("emp") or "").strip()
-            if not emp_n:
-                continue
-            raw_c = t_row.get("content")
-            if not raw_c:
-                continue
-            try:
-                parsed_c = json.loads(raw_c) if isinstance(raw_c, str) else raw_c
-                df_c = pd.DataFrame(parsed_c)
-                d_h, n_h, t_h = _extract_day_night_from_df(df_c)
-                emp_hours_map[emp_n] = (d_h, n_h, t_h)
-            except Exception:
-                pass
-
-        workers_summary_rows = []
-        all_workers_day_sum = 0.0
-        all_workers_night_sum = 0.0
-        all_workers_total_sum = 0.0
-
-        for emp_name in city_emp_list:
-            d_val, n_val, t_val = emp_hours_map.get(emp_name, (0.0, 0.0, 0.0))
-            all_workers_day_sum += d_val
-            all_workers_night_sum += n_val
-            all_workers_total_sum += t_val
-            workers_summary_rows.append({
-                "العامل / Mitarbeiter": emp_name,
-                "ساعات النهار (1–3)": f"{d_val:.2f} St.",
-                "ساعات الليل (4–5)": f"{n_val:.2f} St.",
-                "المجموع الكامل": f"{t_val:.2f} St.",
-            })
-
-        all_workers_day_sum = round(all_workers_day_sum, 2)
-        all_workers_night_sum = round(all_workers_night_sum, 2)
-        all_workers_total_sum = round(all_workers_total_sum, 2)
-
-        if workers_summary_rows:
-            df_city_workers = pd.DataFrame(workers_summary_rows)
-            st.dataframe(df_city_workers, use_container_width=True, hide_index=True)
-        else:
-            st.info("لا يوجد عمال مسجلون في هذه المدينة.")
-
-        st.markdown(f"#### 📌 المجموع العام لمدينة ({clean_city})")
-        tot_c1, tot_c2, tot_c3 = st.columns(3)
-        with tot_c1:
-            st.metric("☀️ مجموع ساعات النهار لكل العمال:", f"{all_workers_day_sum:.2f} St.")
-        with tot_c2:
-            st.metric("🌙 مجموع ساعات الليل لكل العمال:", f"{all_workers_night_sum:.2f} St.")
-        with tot_c3:
-            st.metric("🕒 مجموع الساعات الكامل:", f"{all_workers_total_sum:.2f} St.")
-
-    # ==========================================================
-    # 🏙️ مجموع ساعات القطار حسب المدينة المختارة فقط
-    # ==========================================================
-    st.markdown("---")
-    st.subheader(f"🏙️ Zugstunden nach Stadt ({train_month} {int(train_year)})")
-
-    cities_for_trains = [""] + load_cities()
-    selected_train_city = st.selectbox(
-        "Stadt auswählen / اختر المدينة:",
-        cities_for_trains,
-        key="p8_city_summary_select"
-    )
-
-    if selected_train_city:
-        clean_city = str(selected_train_city).strip()
-        city_emp_names = {str(e).strip() for e in get_employees_by_city(clean_city)}
-
-        city_trains_total = 0.0
-        try:
-            res_all_trains = (
-                supabase.table("trains_data")
-                .select("emp, content")
-                .eq("month", train_month)
-                .eq("year", int(train_year))
-                .execute()
-            )
-            month_train_rows = res_all_trains.data if res_all_trains.data else []
-        except Exception:
-            month_train_rows = []
-
-        for t_row in month_train_rows:
-            emp_n = str(t_row.get("emp") or "").strip()
-            if emp_n not in city_emp_names:
-                continue
-
-            raw_c = t_row.get("content")
-            if not raw_c:
-                continue
-
-            try:
-                parsed_c = json.loads(raw_c) if isinstance(raw_c, str) else raw_c
-                df_c = pd.DataFrame(parsed_c)
-                if "Gesamtstunden" in df_c.columns:
-                    city_trains_total += float(
-                        pd.to_numeric(df_c["Gesamtstunden"], errors="coerce").fillna(0.0).sum()
-                    )
-            except Exception:
-                pass
-
-        st.metric(f"Gesamtstunden ({clean_city}):", f"{city_trains_total:.2f} St.")
+    st.markdown(f"#### Gesamtsumme ({clean_city})")
+    tot_c1, tot_c2, tot_c3 = st.columns(3)
+    with tot_c1:
+      st.metric("Tagstunden gesamt:", f"{all_workers_day_sum:.2f} St.")
+    with tot_c2:
+      st.metric("Nachtstunden gesamt:", f"{all_workers_night_sum:.2f} St.")
+    with tot_c3:
+      st.metric("Gesamtstunden:", f"{all_workers_total_sum:.2f} St.")
 
 #---------------------------------------------
 #Lager
