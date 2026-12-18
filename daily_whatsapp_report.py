@@ -563,8 +563,15 @@ def split_message(text: str, max_len: int = 3800) -> list:
 def send_whatsapp_text(message: str):
   if not WHATSAPP_TOKEN or not WHATSAPP_PHONE_ID or not MANAGER_WHATSAPP:
     raise ValueError(
-        "WHATSAPP_TOKEN أو WHATSAPP_PHONE_ID أو MANAGER_WHATSAPP مفقود في متغيرات البيئة."
+        "WHATSAPP_TOKEN أو WHATSAPP_PHONE_ID أو MANAGER_WHATSAPP مفقود في"
+        " متغيرات البيئة"
     )
+
+  recipients = [
+      num.strip() for num in MANAGER_WHATSAPP.split(",") if num.strip()
+  ]
+  if not recipients:
+    raise ValueError("MANAGER_WHATSAPP لا يحتوي على أرقام صالحة")
 
   url = f"https://graph.facebook.com/v21.0/{WHATSAPP_PHONE_ID}/messages"
   headers = {
@@ -573,14 +580,18 @@ def send_whatsapp_text(message: str):
   }
 
   parts = split_message(message)
-  for idx, part in enumerate(parts, start=1):
-    body_text = part if len(parts) == 1 else f"({idx}/{len(parts)})\n{part}"
-    payload = {
-        "messaging_product": "whatsapp",
-        "to": MANAGER_WHATSAPP,
-        "type": "text",
-        "text": {"preview_url": False, "body": body_text},
-    }
+  for recipient in recipients:
+    for idx, part in enumerate(parts, start=1):
+      body_text = (
+          part if len(parts) == 1 else f"({idx}/{len(parts)})\n{part}"
+      )
+      payload = {
+          "messaging_product": "whatsapp",
+          "to": recipient,
+          "type": "text",
+          "text": {"preview_url": False, "body": body_text},
+      }
+      # أبقِ هنا نفس سطر requests.post والطباعة/التحقق الموجود أسفل السطر 582 في ملفك
     resp = requests.post(url, headers=headers, json=payload, timeout=30)
     if resp.status_code >= 400:
       print("WA RESPONSE:", resp.status_code, resp.text, flush=True)
