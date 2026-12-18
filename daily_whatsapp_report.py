@@ -583,6 +583,7 @@ def send_whatsapp_text(message: str):
     }
     resp = requests.post(url, headers=headers, json=payload, timeout=30)
     if resp.status_code >= 400:
+      print("WA RESPONSE:", resp.status_code, resp.text, flush=True)
       raise RuntimeError(f"فشل إرسال رسالة واتساب ({resp.status_code}): {resp.text}")
     print(f"Sent part {idx}/{len(parts)} successfully: {resp.status_code}")
 
