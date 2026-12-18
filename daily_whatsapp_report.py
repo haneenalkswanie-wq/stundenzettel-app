@@ -6,9 +6,10 @@ import pandas as pd
 import requests
 from supabase import Client, create_client
 
-SUPABASE_URL = os.environ.get(
-    "SUPABASE_URL", "https://knzrtbjwqqhxghtfasvy.supabase.co"
-).strip()
+DEFAULT_SUPABASE_URL = "https://knzrtbjwqqhxghtfasvy.supabase.co"
+SUPABASE_URL = os.environ.get("SUPABASE_URL", "").strip()
+if not SUPABASE_URL.startswith("https://"):
+  SUPABASE_URL = DEFAULT_SUPABASE_URL
 SUPABASE_KEY = os.environ.get("SUPABASE_KEY", "").strip()
 
 WHATSAPP_TOKEN = os.environ.get("WHATSAPP_TOKEN", "").strip()
