@@ -580,21 +580,25 @@ def send_whatsapp_pdf_template(
         "Content-Type": "application/json",
     }
 
-    body_params_count = int(get_env("WHATSAPP_BODY_PARAMS_COUNT", required=False) or "2")
-    components: list[dict] = [
-        {
-            "type": "header",
-            "parameters": [
-                {
-                    "type": "document",
-                    "document": {
-                        "id": media_id,
-                        "filename": filename,
-                    },
-                }
-            ],
-        }
-    ]
+    body_params_count = int(get_env("WHATSAPP_BODY_PARAMS_COUNT", required=False) or "0")
+    include_header = (get_env("WHATSAPP_INCLUDE_HEADER", required=False) or "true").lower() != "false"
+
+    components: list[dict] = []
+    if include_header:
+        components.append(
+            {
+                "type": "header",
+                "parameters": [
+                    {
+                        "type": "document",
+                        "document": {
+                            "id": media_id,
+                            "filename": filename,
+                        },
+                    }
+                ],
+            }
+        )
 
     if body_params_count == 1:
         components.append(
@@ -628,7 +632,9 @@ def send_whatsapp_pdf_template(
         }
         resp = requests.post(url, headers=headers, json=payload, timeout=30)
         if not resp.ok:
-            raise RuntimeError(f"فشل إرسال PDF إلى {to_num} (HTTP {resp.status_code}): {resp.text}")
+            raise RuntimeError(
+                f"فشل إرسال PDF إلى {to_num} (HTTP {resp.status_code}) [body_params={body_params_count}, header={include_header}]: {resp.text}"
+            )
         print(f"تم إرسال ملف PDF ({filename}) إلى {to_num} بنجاح.")
 
 
