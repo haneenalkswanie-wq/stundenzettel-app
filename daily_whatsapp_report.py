@@ -580,6 +580,40 @@ def send_whatsapp_pdf_template(
         "Content-Type": "application/json",
     }
 
+    body_params_count = int(get_env("WHATSAPP_BODY_PARAMS_COUNT", required=False) or "0")
+    components: list[dict] = [
+        {
+            "type": "header",
+            "parameters": [
+                {
+                    "type": "document",
+                    "document": {
+                        "id": media_id,
+                        "filename": filename,
+                    },
+                }
+            ],
+        }
+    ]
+
+    if body_params_count == 1:
+        components.append(
+            {
+                "type": "body",
+                "parameters": [{"type": "text", "text": date_param}],
+            }
+        )
+    elif body_params_count >= 2:
+        components.append(
+            {
+                "type": "body",
+                "parameters": [
+                    {"type": "text", "text": date_param},
+                    {"type": "text", "text": summary_param[:900]},
+                ],
+            }
+        )
+
     for to_num in recipients:
         payload = {
             "messaging_product": "whatsapp",
@@ -589,27 +623,7 @@ def send_whatsapp_pdf_template(
             "template": {
                 "name": template_name,
                 "language": {"code": lang_code},
-                "components": [
-                    {
-                        "type": "header",
-                        "parameters": [
-                            {
-                                "type": "document",
-                                "document": {
-                                    "id": media_id,
-                                    "filename": filename,
-                                },
-                            }
-                        ],
-                    },
-                    {
-                        "type": "body",
-                        "parameters": [
-                            {"type": "text", "text": date_param},
-                            {"type": "text", "text": summary_param[:900]},
-                        ],
-                    },
-                ],
+                "components": components,
             },
         }
         resp = requests.post(url, headers=headers, json=payload, timeout=30)
