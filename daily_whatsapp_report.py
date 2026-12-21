@@ -580,8 +580,9 @@ def send_whatsapp_pdf_template(
         "Content-Type": "application/json",
     }
 
+    template_name = get_env("WHATSAPP_TEMPLATE_NAME", required=false) or "daily_clean_care_pdf_report"
     body_params_count = int(get_env("WHATSAPP_BODY_PARAMS_COUNT", required=False) or "0")
-    include_header = (get_env("WHATSAPP_INCLUDE_HEADER", required=False) or "true").lower() != "false"
+    include_header = (get_env("WHATSAPP_INCLUDE_HEADER", required=False) or "true").lower() == "true"
 
     components: list[dict] = []
     if include_header:
