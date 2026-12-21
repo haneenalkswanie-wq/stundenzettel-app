@@ -1,8 +1,12 @@
 import json
 import os
-from datetime import datetime
+import tempfile
+from collections import defaultdict
+from datetime import datetime, timedelta
 from zoneinfo import ZoneInfo
+
 import requests
+from fpdf import FPDF
 
 
 MONTHS_DE = {
@@ -21,83 +25,25 @@ MONTHS_DE = {
 }
 
 
-def get_env_var(name: str, required: bool = True) -> str:
-    value = os.environ.get(name, "").strip()
-    if required and not value:
-        raise RuntimeError(f"المتغير البيئي {name} غير موجود أو فارغ.")
-    return value
+def get_env(name: str, required: bool = True) -> str:
+    val = os.environ.get(name, "").strip()
+    if required and not val:
+        raise RuntimeError(f"المتغير البيئي {name} مفقود أو فارغ.")
+    return val
 
 
-def parse_recipients(raw_recipients: str) -> list[str]:
-    recipients = [
-        number.strip()
-        for number in raw_recipients.split(",")
-        if number.strip()
-    ]
-    if not recipients:
-        raise RuntimeError("لم يتم العثور على أي أرقام مستلمين في MANAGER_WHATSAPP.")
-    return recipients
-
-
-def fetch_month_rows(
-    supabase_url: str,
-    supabase_key: str,
-    table_name: str,
-    month_de: str,
-    year_int: int,
-) -> list[dict]:
-    endpoint = f"{supabase_url.rstrip('/')}/rest/v1/{table_name}"
-    headers = {
-        "apikey": supabase_key,
-        "Authorization": f"Bearer {supabase_key}",
-        "Accept": "application/json",
-    }
-    params = {
-        "month": f"eq.{month_de}",
-        "year": f"eq.{year_int}",
-        "select": "emp,content",
-    }
-    response = requests.get(endpoint, headers=headers, params=params, timeout=30)
-    if not response.ok:
-        raise RuntimeError(
-            f"فشل جلب البيانات من الجدول {table_name} (HTTP {response.status_code}): {response.text}"
-        )
-    data = response.json()
-    return data if isinstance(data, list) else []
-
-
-def parse_content_records(raw_content) -> list[dict]:
-    """تحويل content سواء كان مخزناً كـ list of dicts أو dict of lists أو JSON string."""
-    if not raw_content:
-        return []
-    parsed = json.loads(raw_content) if isinstance(raw_content, str) else raw_content
-
-    if isinstance(parsed, list):
-        return [r for r in parsed if isinstance(r, dict)]
-
-    if isinstance(parsed, dict):
-        if not parsed:
-            return []
-        keys = list(parsed.keys())
-        max_len = max((len(v) for v in parsed.values() if isinstance(v, list)), default=0)
-        records = []
-        for idx in range(max_len):
-            rec = {}
-            for k in keys:
-                vals = parsed.get(k)
-                if isinstance(vals, list) and idx < len(vals):
-                    rec[k] = vals[idx]
-            records.append(rec)
-        return records
-
-    return []
+def parse_recipients(raw: str) -> list[str]:
+    numbers = [x.strip() for x in raw.split(",") if x.strip()]
+    if not numbers:
+        raise RuntimeError("لم يتم تحديد أي رقم في MANAGER_WHATSAPP.")
+    return numbers
 
 
 def to_float(val) -> float:
     if val is None:
         return 0.0
     s = str(val).strip()
-    if not s or s.lower() in ("nan", "none", "-"):
+    if not s or s.lower() in ("nan", "none", "-", "null"):
         return 0.0
     try:
         return float(s.replace(",", "."))
@@ -105,178 +51,601 @@ def to_float(val) -> float:
         return 0.0
 
 
-def extract_day_hours_by_employee(rows: list[dict], day_num: int) -> dict[str, float]:
-    emp_hours: dict[str, float] = {}
-    target_day_str = str(day_num)
+def parse_time_diff_hours(start_val, end_val) -> tuple[float, bool]:
+    s_str = str(start_val or "").strip()
+    e_str = str(end_val or "").strip()
+    has_s = bool(s_str and s_str.lower() not in ("nan", "none", "-"))
+    has_e = bool(e_str and e_str.lower() not in ("nan", "none", "-"))
 
-    for row in rows:
-        emp_name = str(row.get("emp") or "").strip()
-        if not emp_name:
+    if not has_s and not has_e:
+        return 0.0, False
+    if has_s != has_e:
+        return 0.0, True
+
+    for fmt in ("%H:%M", "%H.%M", "%H"):
+        try:
+            t1 = datetime.strptime(s_str.replace(".", ":"), fmt)
+            t2 = datetime.strptime(e_str.replace(".", ":"), fmt)
+            if t2 < t1:
+                t2 += timedelta(days=1)
+            diff = (t2 - t1).total_seconds() / 3600.0
+            if diff <= 0:
+                return 0.0, True
+            return diff, False
+        except ValueError:
             continue
-
-        records = parse_content_records(row.get("content"))
-        day_total = 0.0
-
-        for rec in records:
-            datum_raw = str(rec.get("Datum") or "").strip()
-            datum_norm = datum_raw.split(".")[0].strip()
-            if datum_norm == target_day_str:
-                day_total += to_float(rec.get("Gesamtstunden"))
-
-        if day_total > 0:
-            emp_hours[emp_name] = round(emp_hours.get(emp_name, 0.0) + day_total, 2)
-
-    return emp_hours
+    return 0.0, True
 
 
-def build_daily_report_summary(month_de: str, year_int: int, day_num: int) -> str:
-    override_summary = get_env_var("DAILY_REPORT_SUMMARY", required=False)
-    if override_summary:
-        return override_summary
+def parse_content_rows(raw_content) -> list[dict]:
+    if not raw_content:
+        return []
+    parsed = json.loads(raw_content) if isinstance(raw_content, str) else raw_content
+    if isinstance(parsed, list):
+        return [r for r in parsed if isinstance(r, dict)]
+    if isinstance(parsed, dict):
+        keys = list(parsed.keys())
+        max_len = max((len(v) for v in parsed.values() if isinstance(v, list)), default=0)
+        out = []
+        for i in range(max_len):
+            item = {}
+            for k in keys:
+                vals = parsed.get(k)
+                if isinstance(vals, list) and i < len(vals):
+                    item[k] = vals[i]
+            out.append(item)
+        return out
+    return []
 
-    supabase_url = get_env_var("SUPABASE_URL")
-    supabase_key = get_env_var("SUPABASE_KEY")
 
-    daily_rows = fetch_month_rows(
-        supabase_url=supabase_url,
-        supabase_key=supabase_key,
-        table_name="daily_hours",
-        month_de=month_de,
-        year_int=year_int,
+def supabase_get(url: str, key: str, table: str, params: dict) -> list[dict]:
+    endpoint = f"{url.rstrip('/')}/rest/v1/{table}"
+    headers = {
+        "apikey": key,
+        "Authorization": f"Bearer {key}",
+        "Accept": "application/json",
+    }
+    resp = requests.get(endpoint, headers=headers, params=params, timeout=30)
+    if not resp.ok:
+        raise RuntimeError(f"فشل قراءة {table} (HTTP {resp.status_code}): {resp.text}")
+    data = resp.json()
+    return data if isinstance(data, list) else []
+
+
+def safe_supabase_get(url: str, key: str, table: str, params: dict) -> list[dict]:
+    try:
+        return supabase_get(url, key, table, params)
+    except Exception as exc:
+        print(f"تنبيه أثناء قراءة {table}: {exc}")
+        return []
+
+
+def build_place_to_city_map(url: str, key: str) -> dict[str, str]:
+    place_city: dict[str, str] = {}
+    for tbl in ("city_places", "places_cities", "cities_places", "ort_stadt"):
+        rows = safe_supabase_get(url, key, tbl, {"select": "*"})
+        for r in rows:
+            city = str(r.get("city") or r.get("stadt") or r.get("city_name") or "").strip()
+            place = str(r.get("place") or r.get("ort") or r.get("place_name") or r.get("name") or "").strip()
+            if city and place:
+                place_city[place.lower()] = city
+    return place_city
+
+
+def build_emp_to_city_map(url: str, key: str) -> dict[str, str]:
+    emp_city: dict[str, str] = {}
+    for tbl in ("employees", "mitarbeiter", "emp_cities", "employee_cities"):
+        rows = safe_supabase_get(url, key, tbl, {"select": "*"})
+        for r in rows:
+            emp = str(r.get("emp") or r.get("emp_name") or r.get("name") or r.get("mitarbeiter") or "").strip()
+            city = str(r.get("city") or r.get("stadt") or r.get("city_name") or "").strip()
+            if emp and city:
+                emp_city[emp] = city
+    return emp_city
+
+
+def fetch_max_hours_map(url: str, key: str, month_de: str, year_int: int) -> dict[str, float]:
+    rows = safe_supabase_get(
+        url,
+        key,
+        "employee_monthly_hours",
+        {
+            "month": f"eq.{month_de}",
+            "year": f"eq.{year_int}",
+            "select": "emp_name,max_hours",
+        },
+    )
+    limits: dict[str, float] = {}
+    for r in rows:
+        name = str(r.get("emp_name") or "").strip()
+        val = to_float(r.get("max_hours"))
+        if name and val > 0:
+            limits[name] = val
+    return limits
+
+
+def collect_month_records(url: str, key: str, table: str, month_de: str, year_int: int) -> list[tuple[str, dict]]:
+    rows = safe_supabase_get(
+        url,
+        key,
+        table,
+        {
+            "month": f"eq.{month_de}",
+            "year": f"eq.{year_int}",
+            "select": "emp,content",
+        },
+    )
+    collected: list[tuple[str, dict]] = []
+    for row in rows:
+        emp = str(row.get("emp") or "").strip()
+        if not emp:
+            continue
+        for rec in parse_content_rows(row.get("content")):
+            day_str = str(rec.get("Datum") or "").strip().split(".")[0].strip()
+            if day_str.isdigit():
+                rec["_day"] = int(day_str)
+                collected.append((emp, rec))
+    return collected
+
+
+def build_report_data(yesterday_dt: datetime) -> dict:
+    url = get_env("SUPABASE_URL")
+    key = get_env("SUPABASE_KEY")
+
+    y_day = yesterday_dt.day
+    y_month_int = yesterday_dt.month
+    y_year = yesterday_dt.year
+    y_month_de = MONTHS_DE[y_month_int]
+    y_date_str = yesterday_dt.strftime("%d.%m.%Y")
+
+    daily_month_recs = collect_month_records(url, key, "daily_hours", y_month_de, y_year)
+    trains_month_recs = collect_month_records(url, key, "trains_data", y_month_de, y_year)
+    max_hours_map = fetch_max_hours_map(url, key, y_month_de, y_year)
+    place_to_city = build_place_to_city_map(url, key)
+    emp_to_city = build_emp_to_city_map(url, key)
+
+    prev_month_recs_daily: list[tuple[str, dict]] = []
+    prev_month_recs_trains: list[tuple[str, dict]] = []
+    if y_day <= 14:
+        first_of_y_month = yesterday_dt.replace(day=1)
+        prev_month_last_day = first_of_y_month - timedelta(days=1)
+        pm_de = MONTHS_DE[prev_month_last_day.month]
+        pm_year = prev_month_last_day.year
+        prev_month_recs_daily = collect_month_records(url, key, "daily_hours", pm_de, pm_year)
+        prev_month_recs_trains = collect_month_records(url, key, "trains_data", pm_de, pm_year)
+
+    emp_y_daily = defaultdict(float)
+    emp_y_trains = defaultdict(float)
+    emp_m_daily = defaultdict(float)
+    emp_m_trains = defaultdict(float)
+
+    place_y_hours = defaultdict(float)
+    city_y_hours = defaultdict(float)
+
+    y_trains_count = 0
+    y_trains_hours = 0.0
+
+    incomplete_issues: list[str] = []
+    anomalies: list[str] = []
+
+    for emp, rec in daily_month_recs:
+        d_num = rec["_day"]
+        is_yesterday = d_num == y_day
+
+        row_total = 0.0
+        has_any_slot = False
+
+        for slot in range(1, 5):
+            ort_raw = str(rec.get(f"Ort {slot}") or "").strip()
+            ort = "" if ort_raw.lower() in ("", "nan", "none") else ort_raw
+            b_val = rec.get(f"Beginn {slot}")
+            e_val = rec.get(f"Ende {slot}")
+            p_raw = str(rec.get(f"Pause {slot}") or "").strip()
+
+            slot_hrs, time_err = parse_time_diff_hours(b_val, e_val)
+            pause_hrs = to_float(p_raw)
+            net_slot = max(0.0, round(slot_hrs - pause_hrs, 2)) if slot_hrs > 0 else 0.0
+
+            has_b = bool(str(b_val or "").strip() and str(b_val or "").strip().lower() not in ("nan", "none"))
+            has_e = bool(str(e_val or "").strip() and str(e_val or "").strip().lower() not in ("nan", "none"))
+            has_p = bool(p_raw and p_raw.lower() not in ("nan", "none"))
+
+            if ort or has_b or has_e or has_p:
+                has_any_slot = True
+
+            if is_yesterday:
+                if time_err:
+                    incomplete_issues.append(f"{emp} (يومي/خانة {slot}): خلل في Beginn/Ende")
+                if (has_b or has_e) and not ort:
+                    incomplete_issues.append(f"{emp} (يومي/خانة {slot}): ساعات بدون Ort/فندق")
+                if ort and not (has_b and has_e):
+                    incomplete_issues.append(f"{emp} (يومي/خانة {slot}): '{ort}' بدون Beginn/Ende")
+                if has_p and not (has_b and has_e):
+                    incomplete_issues.append(f"{emp} (يومي/خانة {slot}): Pause بدون أوقات")
+
+                if net_slot > 0:
+                    place_label = ort if ort else "مكان غير محدد"
+                    place_y_hours[place_label] = round(place_y_hours[place_label] + net_slot, 2)
+                    mapped_city = place_to_city.get(place_label.lower()) or emp_to_city.get(emp) or "غير محددة"
+                    city_y_hours[mapped_city] = round(city_y_hours[mapped_city] + net_slot, 2)
+
+            row_total += net_slot
+
+        fallback_total = to_float(rec.get("Gesamtstunden"))
+        effective_day_hrs = round(row_total if row_total > 0 else fallback_total, 2)
+
+        if is_yesterday and not has_any_slot and fallback_total > 0:
+            place_y_hours["مكان غير محدد"] = round(place_y_hours["مكان غير محدد"] + fallback_total, 2)
+            mapped_city = emp_to_city.get(emp) or "غير محددة"
+            city_y_hours[mapped_city] = round(city_y_hours[mapped_city] + fallback_total, 2)
+
+        if effective_day_hrs > 0:
+            emp_m_daily[emp] = round(emp_m_daily[emp] + effective_day_hrs, 2)
+            if is_yesterday:
+                emp_y_daily[emp] = round(emp_y_daily[emp] + effective_day_hrs, 2)
+
+    for emp, rec in trains_month_recs:
+        d_num = rec["_day"]
+        is_yesterday = d_num == y_day
+
+        row_train_hrs = 0.0
+        for slot in range(1, 6):
+            zug_raw = str(rec.get(f"Zug {slot}") or "").strip()
+            zug = "" if zug_raw.lower() in ("", "nan", "none") else zug_raw
+            v_val = rec.get(f"Von {slot}")
+            b_val = rec.get(f"Bis {slot}")
+
+            slot_hrs, time_err = parse_time_diff_hours(v_val, b_val)
+            has_v = bool(str(v_val or "").strip() and str(v_val or "").strip().lower() not in ("nan", "none"))
+            has_b = bool(str(b_val or "").strip() and str(b_val or "").strip().lower() not in ("nan", "none"))
+
+            if is_yesterday:
+                if zug:
+                    y_trains_count += 1
+                    if not (has_v and has_b):
+                        incomplete_issues.append(f"{emp} (قطار/{zug}): محدد بدون Von/Bis")
+                elif has_v or has_b:
+                    y_trains_count += 1
+                    incomplete_issues.append(f"{emp} (قطار/خانة {slot}): أوقات بدون اسم القطار")
+
+                if time_err:
+                    incomplete_issues.append(f"{emp} (قطار/خانة {slot}): خلل في Von/Bis")
+
+                if slot_hrs > 0:
+                    y_trains_hours = round(y_trains_hours + slot_hrs, 2)
+                    mapped_city = emp_to_city.get(emp) or "غير محددة"
+                    city_y_hours[mapped_city] = round(city_y_hours[mapped_city] + slot_hrs, 2)
+
+            row_train_hrs += slot_hrs
+
+        fallback_zug = to_float(rec.get("Gesamtstunden"))
+        effective_zug_hrs = round(row_train_hrs if row_train_hrs > 0 else fallback_zug, 2)
+
+        if effective_zug_hrs > 0:
+            emp_m_trains[emp] = round(emp_m_trains[emp] + effective_zug_hrs, 2)
+            if is_yesterday:
+                emp_y_trains[emp] = round(emp_y_trains[emp] + effective_zug_hrs, 2)
+
+    all_emps = sorted(
+        set(emp_y_daily.keys())
+        | set(emp_y_trains.keys())
+        | set(emp_m_daily.keys())
+        | set(emp_m_trains.keys())
+        | set(max_hours_map.keys())
     )
 
-    train_rows = []
-    try:
-        train_rows = fetch_month_rows(
-            supabase_url=supabase_url,
-            supabase_key=supabase_key,
-            table_name="trains_data",
-            month_de=month_de,
-            year_int=year_int,
-        )
-    except RuntimeError as exc:
-        print(f"تنبيه بخصوص جدول القطارات trains_data: {exc}")
-
-    daily_by_emp = extract_day_hours_by_employee(daily_rows, day_num)
-    trains_by_emp = extract_day_hours_by_employee(train_rows, day_num)
-
-    all_emps = sorted(set(daily_by_emp.keys()) | set(trains_by_emp.keys()))
-    if not all_emps:
-        return f"لا توجد ساعات مسجلة بتاريخ {day_num:02d}.{month_de} {year_int}"
-
-    emp_parts = []
-    grand_total = 0.0
+    y_active_emps: list[tuple[str, float]] = []
+    emp_month_totals: dict[str, float] = {}
 
     for emp in all_emps:
-        d_h = daily_by_emp.get(emp, 0.0)
-        t_h = trains_by_emp.get(emp, 0.0)
-        tot = round(d_h + t_h, 2)
-        grand_total = round(grand_total + tot, 2)
+        y_tot = round(emp_y_daily.get(emp, 0.0) + emp_y_trains.get(emp, 0.0), 2)
+        m_tot = round(emp_m_daily.get(emp, 0.0) + emp_m_trains.get(emp, 0.0), 2)
+        emp_month_totals[emp] = m_tot
+        if y_tot > 0:
+            y_active_emps.append((emp, y_tot))
 
-        if d_h > 0 and t_h > 0:
-            emp_parts.append(f"{emp}: {tot:.2f}h (يومي {d_h:.2f} + قطار {t_h:.2f})")
-        elif t_h > 0:
-            emp_parts.append(f"{emp}: {tot:.2f}h (قطار)")
-        else:
-            emp_parts.append(f"{emp}: {tot:.2f}h")
+    y_company_hours = round(sum(h for _, h in y_active_emps), 2)
+    m_company_hours = round(sum(emp_month_totals.values()), 2)
 
-    summary = f"المجموع الكلي: {grand_total:.2f}h | " + " | ".join(emp_parts)
-    return summary
+    def sum_date_range(start_dt: datetime, end_dt: datetime) -> float:
+        total = 0.0
+        cur = start_dt
+        while cur <= end_dt:
+            if cur.year == y_year and cur.month == y_month_int:
+                for _, r in daily_month_recs:
+                    if r["_day"] == cur.day:
+                        total += to_float(r.get("Gesamtstunden"))
+                for _, r in trains_month_recs:
+                    if r["_day"] == cur.day:
+                        total += to_float(r.get("Gesamtstunden"))
+            else:
+                for _, r in prev_month_recs_daily:
+                    if r["_day"] == cur.day:
+                        total += to_float(r.get("Gesamtstunden"))
+                for _, r in prev_month_recs_trains:
+                    if r["_day"] == cur.day:
+                        total += to_float(r.get("Gesamtstunden"))
+            cur += timedelta(days=1)
+        return round(total, 2)
+
+    last_7_end = yesterday_dt
+    last_7_start = yesterday_dt - timedelta(days=6)
+    prev_7_end = last_7_start - timedelta(days=1)
+    prev_7_start = prev_7_end - timedelta(days=6)
+
+    last_7_hours = sum_date_range(last_7_start, last_7_end)
+    prev_7_hours = sum_date_range(prev_7_start, prev_7_end)
+    week_diff = round(last_7_hours - prev_7_hours, 2)
+
+    low_or_over_emp_notes: list[str] = []
+    for emp in all_emps:
+        y_h = round(emp_y_daily.get(emp, 0.0) + emp_y_trains.get(emp, 0.0), 2)
+        m_h = emp_month_totals[emp]
+        limit_h = max_hours_map.get(emp, 0.0)
+
+        if limit_h > 0:
+            rem = round(limit_h - m_h, 2)
+            if rem < 0:
+                low_or_over_emp_notes.append(f"{emp}: متجاوز للحد ({m_h:.2f}/{limit_h:.2f}h، زائد {abs(rem):.2f}h)")
+                anomalies.append(f"تجاوز الحد الشهري للعامل {emp} بـ {abs(rem):.2f}h")
+            elif rem <= 15:
+                low_or_over_emp_notes.append(f"{emp}: ساعات متبقية قليلة ({rem:.2f}h من {limit_h:.2f}h)")
+
+        if 0 < y_h < 3.0:
+            low_or_over_emp_notes.append(f"{emp}: ساعات قليلة أمس ({y_h:.2f}h)")
+        if y_h > 10.5:
+            anomalies.append(f"ساعات مرتفعة أمس للعامل {emp}: {y_h:.2f}h")
+
+    if prev_7_hours > 0:
+        pct_change = ((last_7_hours - prev_7_hours) / prev_7_hours) * 100.0
+        if abs(pct_change) >= 25.0:
+            anomalies.append(f"تغير أسبوعي ملحوظ ({pct_change:+.1f}%) مقارنة بالأسبوع السابق")
+
+    if yesterday_dt.weekday() == 6 and y_company_hours > 0:
+        anomalies.append(f"تسجيل عمل يوم الأحد ({y_company_hours:.2f}h)")
+
+    return {
+        "y_date_str": y_date_str,
+        "y_month_de": y_month_de,
+        "y_year": y_year,
+        "active_count": len(y_active_emps),
+        "y_company_hours": y_company_hours,
+        "m_company_hours": m_company_hours,
+        "city_y_hours": dict(sorted(city_y_hours.items())),
+        "place_y_hours": dict(sorted(place_y_hours.items())),
+        "y_trains_count": y_trains_count,
+        "y_trains_hours": y_trains_hours,
+        "y_active_emps": y_active_emps,
+        "emp_month_totals": emp_month_totals,
+        "low_or_over_emp_notes": low_or_over_emp_notes,
+        "incomplete_issues": incomplete_issues,
+        "last_7_hours": last_7_hours,
+        "prev_7_hours": prev_7_hours,
+        "week_diff": week_diff,
+        "anomalies": anomalies,
+    }
 
 
-def format_variable_text(raw_text: str) -> str:
-    lines = [line.strip() for line in raw_text.splitlines() if line.strip()]
-    cleaned = " | ".join(lines) if lines else "لا توجد بيانات مسجلة"
-    while "  " in cleaned:
-        cleaned = cleaned.replace("  ", " ")
-    return cleaned[:1000]
+def _find_arabic_font() -> str | None:
+    candidates = [
+        "/usr/share/fonts/truetype/noto/NotoNaskhArabic-Regular.ttf",
+        "/usr/share/fonts/truetype/noto/NotoSansArabic-Regular.ttf",
+        "/usr/share/fonts/truetype/dejavu/DejaVuSans.ttf",
+    ]
+    for path in candidates:
+        if os.path.exists(path):
+            return path
+    return None
 
 
-def send_daily_whatsapp_report(
-    phone_number_id: str,
-    access_token: str,
+def generate_pdf_report(data: dict, output_path: str) -> str:
+    pdf = FPDF(orientation="P", unit="mm", format="A4")
+    pdf.set_auto_page_break(auto=True, margin=14)
+    pdf.add_page()
+
+    font_path = _find_arabic_font()
+    if font_path:
+        pdf.add_font("ReportFont", "", font_path)
+        pdf.set_font("ReportFont", "", 14)
+    else:
+        pdf.set_font("Helvetica", "B", 14)
+
+    def add_section(title: str, items: list[str]) -> None:
+        pdf.set_font("ReportFont" if font_path else "Helvetica", "", 12)
+        pdf.set_fill_color(230, 238, 248)
+        pdf.cell(0, 8, title, new_x="LMARGIN", new_y="NEXT", fill=True)
+        pdf.set_font("ReportFont" if font_path else "Helvetica", "", 10.5)
+        for line in items:
+            pdf.multi_cell(0, 6, f"• {line}")
+        pdf.ln(2)
+
+    pdf.cell(
+        0,
+        10,
+        f"Clean and Care GmbH - Tagesbericht ({data['y_date_str']})",
+        new_x="LMARGIN",
+        new_y="NEXT",
+    )
+    pdf.ln(2)
+
+    add_section(
+        "1. Übersicht Mitarbeiter & Unternehmensstunden (Gestern & Monat)",
+        [
+            f"Anzahl aktiver Mitarbeiter gestern: {data['active_count']}",
+            f"Unternehmensstunden gestern: {data['y_company_hours']:.2f} h",
+            f"Unternehmensstunden Monat ({data['y_month_de']} {data['y_year']}): {data['m_company_hours']:.2f} h",
+        ],
+    )
+
+    cities_items = (
+        [f"{c}: {h:.2f} h" for c, h in data["city_y_hours"].items()]
+        if data["city_y_hours"]
+        else ["Keine Städtedaten für gestern"]
+    )
+    add_section("2. Stunden pro Stadt (Gestern)", cities_items)
+
+    places_items = (
+        [f"{p}: {h:.2f} h" for p, h in data["place_y_hours"].items()]
+        if data["place_y_hours"]
+        else ["Keine Hotel-/Objektstunden für gestern"]
+    )
+    add_section("3. Stunden pro Hotel & Objekt (Gestern)", places_items)
+
+    add_section(
+        "4. Züge / Reinigung (Gestern)",
+        [
+            f"Anzahl Züge gestern: {data['y_trains_count']}",
+            f"Reinigungsstunden Züge gestern: {data['y_trains_hours']:.2f} h",
+        ],
+    )
+
+    emp_items = (
+        [
+            f"{emp}: Gestern {y_h:.2f} h | Monat {data['emp_month_totals'].get(emp, 0.0):.2f} h"
+            for emp, y_h in data["y_active_emps"]
+        ]
+        if data["y_active_emps"]
+        else ["Keine aktiven Mitarbeiter gestern"]
+    )
+    add_section("5. Stunden pro Mitarbeiter (Gestern & Monat)", emp_items)
+
+    add_section(
+        "6. Wenige oder überhöhte Stunden",
+        data["low_or_over_emp_notes"] if data["low_or_over_emp_notes"] else ["Keine Auffälligkeiten"],
+    )
+
+    add_section(
+        "7. Fehlende Stunden / Unvollständige Einträge",
+        data["incomplete_issues"] if data["incomplete_issues"] else ["Keine unvollständigen Einträge"],
+    )
+
+    add_section(
+        "8. Wochenvergleich & 9. Anomalien",
+        [
+            f"Letzte 7 Tage: {data['last_7_hours']:.2f} h vs. Vorwoche: {data['prev_7_hours']:.2f} h (Differenz: {data['week_diff']:+.2f} h)",
+            *(data["anomalies"] if data["anomalies"] else ["Keine ungewöhnlichen Abweichungen"]),
+        ],
+    )
+
+    pdf.output(output_path)
+    return output_path
+
+
+def upload_pdf_to_whatsapp(phone_id: str, token: str, pdf_path: str) -> str:
+    url = f"https://graph.facebook.com/v21.0/{phone_id}/media"
+    headers = {"Authorization": f"Bearer {token}"}
+    with open(pdf_path, "rb") as f:
+        files = {"file": (os.path.basename(pdf_path), f, "application/pdf")}
+        data = {"messaging_product": "whatsapp", "type": "application/pdf"}
+        resp = requests.post(url, headers=headers, data=data, files=files, timeout=60)
+
+    if not resp.ok:
+        raise RuntimeError(f"فشل رفع ملف PDF إلى واتساب (HTTP {resp.status_code}): {resp.text}")
+
+    media_id = str(resp.json().get("id") or "").strip()
+    if not media_id:
+        raise RuntimeError(f"لم يتم استلام media_id: {resp.text}")
+    return media_id
+
+
+def send_whatsapp_pdf_template(
+    phone_id: str,
+    token: str,
     recipients: list[str],
-    report_date_display: str,
-    report_summary: str,
-    template_name: str = "daily_clean_care_report",
-    language_code: str = "ar",
-    api_version: str = "v21.0",
+    pdf_path: str,
+    template_name: str,
+    lang_code: str,
+    date_param: str,
+    summary_param: str,
 ) -> None:
-    url = f"https://graph.facebook.com/{api_version}/{phone_number_id}/messages"
+    media_id = upload_pdf_to_whatsapp(phone_id=phone_id, token=token, pdf_path=pdf_path)
+    filename = os.path.basename(pdf_path)
+    url = f"https://graph.facebook.com/v21.0/{phone_id}/messages"
     headers = {
-        "Authorization": f"Bearer {access_token}",
+        "Authorization": f"Bearer {token}",
         "Content-Type": "application/json",
     }
 
-    safe_date = format_variable_text(report_date_display)
-    safe_summary = format_variable_text(report_summary)
-
-    for recipient in recipients:
+    for to_num in recipients:
         payload = {
             "messaging_product": "whatsapp",
             "recipient_type": "individual",
-            "to": recipient,
+            "to": to_num,
             "type": "template",
             "template": {
                 "name": template_name,
-                "language": {"code": language_code},
+                "language": {"code": lang_code},
                 "components": [
+                    {
+                        "type": "header",
+                        "parameters": [
+                            {
+                                "type": "document",
+                                "document": {
+                                    "id": media_id,
+                                    "filename": filename,
+                                },
+                            }
+                        ],
+                    },
                     {
                         "type": "body",
                         "parameters": [
-                            {"type": "text", "text": safe_date},
-                            {"type": "text", "text": safe_summary},
+                            {"type": "text", "text": date_param},
+                            {"type": "text", "text": summary_param[:900]},
                         ],
-                    }
+                    },
                 ],
             },
         }
-
-        response = requests.post(url, headers=headers, json=payload, timeout=30)
-        if not response.ok:
-            raise RuntimeError(
-                f"فشل إرسال القالب '{template_name}' إلى {recipient} "
-                f"(HTTP {response.status_code}): {response.text}"
-            )
-        print(f"تم إرسال التقرير بنجاح إلى {recipient}")
+        resp = requests.post(url, headers=headers, json=payload, timeout=30)
+        if not resp.ok:
+            raise RuntimeError(f"فشل إرسال PDF إلى {to_num} (HTTP {resp.status_code}): {resp.text}")
+        print(f"تم إرسال ملف PDF ({filename}) إلى {to_num} بنجاح.")
 
 
 def main() -> None:
-    phone_number_id = get_env_var("WHATSAPP_PHONE_NUMBER_ID")
-    access_token = get_env_var("WHATSAPP_ACCESS_TOKEN")
-    manager_whatsapp = get_env_var("MANAGER_WHATSAPP")
-    template_name = (
-        get_env_var("WHATSAPP_TEMPLATE_NAME", required=False)
-        or "daily_clean_care_report"
-    )
-    language_code = (
-        get_env_var("WHATSAPP_TEMPLATE_LANG", required=False) or "ar"
+    berlin_tz = ZoneInfo("Europe/Berlin")
+    now_berlin = datetime.now(berlin_tz)
+
+    force_send = get_env("FORCE_SEND", required=False).lower() == "true"
+    if not force_send and now_berlin.hour != 8:
+        print(
+            f"الوقت الحالي في Europe/Berlin هو {now_berlin.strftime('%Y-%m-%d %H:%M')} "
+            f"(وليس 08:xx). سيتم التخطي حتى الساعة 08:00 صباحاً."
+        )
+        return
+
+    yesterday_dt = now_berlin - timedelta(days=1)
+    data = build_report_data(yesterday_dt)
+
+    summary_txt = (
+        f"عمال أمس: {data['active_count']} | ساعات الشركة أمس: {data['y_company_hours']:.2f}h "
+        f"(الشهر: {data['m_company_hours']:.2f}h) | القطارات: {data['y_trains_count']} ({data['y_trains_hours']:.2f}h) | "
+        f"الأسبوع: {data['last_7_hours']:.2f}h مقابل {data['prev_7_hours']:.2f}h"
     )
 
-    now_berlin = datetime.now(ZoneInfo("Europe/Berlin"))
-    month_de = MONTHS_DE[now_berlin.month]
-    year_int = now_berlin.year
-    day_num = now_berlin.day
-    report_date_display = now_berlin.strftime("%d.%m.%Y")
+    phone_id = get_env("WHATSAPP_PHONE_ID")
+    token = get_env("WHATSAPP_TOKEN")
+    recipients = parse_recipients(get_env("MANAGER_WHATSAPP"))
+    template_name = get_env("WHATSAPP_TEMPLATE_NAME", required=False) or "daily_clean_care_report"
+    lang_code = get_env("WHATSAPP_TEMPLATE_LANG", required=False) or "ar"
 
-    recipients = parse_recipients(manager_whatsapp)
-    report_summary = build_daily_report_summary(
-        month_de=month_de,
-        year_int=year_int,
-        day_num=day_num,
-    )
-
-    send_daily_whatsapp_report(
-        phone_number_id=phone_number_id,
-        access_token=access_token,
-        recipients=recipients,
-        report_date_display=report_date_display,
-        report_summary=report_summary,
-        template_name=template_name,
-        language_code=language_code,
-    )
+    pdf_filename = f"Tagesbericht_CleanAndCare_{data['y_date_str']}.pdf"
+    with tempfile.TemporaryDirectory() as tmpdir:
+        pdf_path = os.path.join(tmpdir, pdf_filename)
+        generate_pdf_report(data, pdf_path)
+        send_whatsapp_pdf_template(
+            phone_id=phone_id,
+            token=token,
+            recipients=recipients,
+            pdf_path=pdf_path,
+            template_name=template_name,
+            lang_code=lang_code,
+            date_param=data["y_date_str"],
+            summary_param=summary_txt,
+        )
 
 
 if __name__ == "__main__":
     main()
-
