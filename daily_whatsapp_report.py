@@ -450,13 +450,20 @@ def generate_pdf_report(data: dict, output_path: str) -> str:
     else:
         pdf.set_font("Helvetica", "B", 14)
 
-    def add_section(title: str, items: list[str]) -> None:
+ def add_section(title: str, items: list[str]) -> None:
+        usable_w = pdf.w - pdf.l_margin - pdf.r_margin
+        pdf.set_x(pdf.l_margin)
         pdf.set_font("ReportFont" if font_path else "Helvetica", "", 12)
         pdf.set_fill_color(230, 238, 248)
-        pdf.cell(0, 8, title, new_x="LMARGIN", new_y="NEXT", fill=True)
+        pdf.cell(usable_w, 8, title, new_x="LMARGIN", new_y="NEXT", fill=True)
+
         pdf.set_font("ReportFont" if font_path else "Helvetica", "", 10.5)
         for line in items:
-            pdf.multi_cell(0, 6, f"• {line}")
+            safe_line = str(line).replace("،", "، ").replace("|", " | ")
+            while "  " in safe_line:
+                safe_line = safe_line.replace("  ", " ")
+            pdf.set_x(pdf.l_margin)
+            pdf.multi_cell(usable_w, 6, f"• {safe_line}", new_x="LMARGIN", new_y="NEXT")
         pdf.ln(2)
 
     pdf.cell(
