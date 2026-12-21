@@ -1,8 +1,24 @@
+import json
 import os
-import sys
 from datetime import datetime
 from zoneinfo import ZoneInfo
 import requests
+
+
+MONTHS_DE = {
+    1: "Januar",
+    2: "Februar",
+    3: "März",
+    4: "April",
+    5: "Mai",
+    6: "Juni",
+    7: "Juli",
+    8: "August",
+    9: "September",
+    10: "Oktober",
+    11: "November",
+    12: "Dezember",
+}
 
 
 def get_env_var(name: str, required: bool = True) -> str:
@@ -23,14 +39,13 @@ def parse_recipients(raw_recipients: str) -> list[str]:
     return recipients
 
 
-def fetch_supabase_rows(
+def fetch_month_rows(
     supabase_url: str,
     supabase_key: str,
     table_name: str,
-    date_column: str,
-    target_date_iso: str,
+    month_de: str,
+    year_int: int,
 ) -> list[dict]:
-    """جلب سجلات اليوم المحدد من جدول في Supabase عبر REST API."""
     endpoint = f"{supabase_url.rstrip('/')}/rest/v1/{table_name}"
     headers = {
         "apikey": supabase_key,
@@ -38,8 +53,9 @@ def fetch_supabase_rows(
         "Accept": "application/json",
     }
     params = {
-        date_column: f"eq.{target_date_iso}",
-        "select": "*",
+        "month": f"eq.{month_de}",
+        "year": f"eq.{year_int}",
+        "select": "emp,content",
     }
     response = requests.get(endpoint, headers=headers, params=params, timeout=30)
     if not response.ok:
@@ -50,102 +66,125 @@ def fetch_supabase_rows(
     return data if isinstance(data, list) else []
 
 
-def extract_hours(row: dict) -> float:
-    """محاولة استخراج عدد الساعات من الحقول الشائعة في جداول الساعات."""
-    candidate_keys = [
-        "hours",
-        "worked_hours",
-        "total_hours",
-        "stundenzahl",
-        "stunden",
-        "duration_hours",
-    ]
-    for key in candidate_keys:
-        if key in row and row[key] is not None:
-            try:
-                return float(str(row[key]).replace(",", "."))
-            except ValueError:
-                continue
-    return 0.0
+def parse_content_records(raw_content) -> list[dict]:
+    """تحويل content سواء كان مخزناً كـ list of dicts أو dict of lists أو JSON string."""
+    if not raw_content:
+        return []
+    parsed = json.loads(raw_content) if isinstance(raw_content, str) else raw_content
+
+    if isinstance(parsed, list):
+        return [r for r in parsed if isinstance(r, dict)]
+
+    if isinstance(parsed, dict):
+        if not parsed:
+            return []
+        keys = list(parsed.keys())
+        max_len = max((len(v) for v in parsed.values() if isinstance(v, list)), default=0)
+        records = []
+        for idx in range(max_len):
+            rec = {}
+            for k in keys:
+                vals = parsed.get(k)
+                if isinstance(vals, list) and idx < len(vals):
+                    rec[k] = vals[idx]
+            records.append(rec)
+        return records
+
+    return []
 
 
-def extract_employee_name(row: dict) -> str:
-    for key in ["employee_name", "worker_name", "name", "mitarbeiter", "full_name"]:
-        if row.get(key):
-            return str(row[key]).strip()
-    return ""
+def to_float(val) -> float:
+    if val is None:
+        return 0.0
+    s = str(val).strip()
+    if not s or s.lower() in ("nan", "none", "-"):
+        return 0.0
+    try:
+        return float(s.replace(",", "."))
+    except ValueError:
+        return 0.0
 
 
-def build_daily_report_summary(target_date_iso: str) -> str:
-    """بناء ملخص التقرير اليومي من Supabase أو استخدام نص احتياطي."""
+def extract_day_hours_by_employee(rows: list[dict], day_num: int) -> dict[str, float]:
+    emp_hours: dict[str, float] = {}
+    target_day_str = str(day_num)
+
+    for row in rows:
+        emp_name = str(row.get("emp") or "").strip()
+        if not emp_name:
+            continue
+
+        records = parse_content_records(row.get("content"))
+        day_total = 0.0
+
+        for rec in records:
+            datum_raw = str(rec.get("Datum") or "").strip()
+            datum_norm = datum_raw.split(".")[0].strip()
+            if datum_norm == target_day_str:
+                day_total += to_float(rec.get("Gesamtstunden"))
+
+        if day_total > 0:
+            emp_hours[emp_name] = round(emp_hours.get(emp_name, 0.0) + day_total, 2)
+
+    return emp_hours
+
+
+def build_daily_report_summary(month_de: str, year_int: int, day_num: int) -> str:
     override_summary = get_env_var("DAILY_REPORT_SUMMARY", required=False)
     if override_summary:
         return override_summary
 
-    if len(sys.argv) > 1:
-        cli_summary = " ".join(sys.argv[1:]).strip()
-        if cli_summary:
-            return cli_summary
+    supabase_url = get_env_var("SUPABASE_URL")
+    supabase_key = get_env_var("SUPABASE_KEY")
 
-    supabase_url = get_env_var("SUPABASE_URL", required=False)
-    supabase_key = (
-        get_env_var("SUPABASE_SERVICE_ROLE_KEY", required=False)
-        or get_env_var("SUPABASE_KEY", required=False)
-        or get_env_var("SUPABASE_ANON_KEY", required=False)
-    )
-
-    if not supabase_url or not supabase_key:
-        return f"تقرير Clean and Care GmbH ليوم {target_date_iso} جاهز."
-
-    daily_table = get_env_var("SUPABASE_DAILY_TABLE", required=False) or "daily_hours"
-    trains_table = get_env_var("SUPABASE_TRAINS_TABLE", required=False) or "trains_data"
-    date_column = get_env_var("SUPABASE_DATE_COLUMN", required=False) or "work_date"
-
-    daily_rows = fetch_supabase_rows(
+    daily_rows = fetch_month_rows(
         supabase_url=supabase_url,
         supabase_key=supabase_key,
-        table_name=daily_table,
-        date_column=date_column,
-        target_date_iso=target_date_iso,
+        table_name="daily_hours",
+        month_de=month_de,
+        year_int=year_int,
     )
 
     train_rows = []
-    if trains_table:
-        try:
-            train_rows = fetch_supabase_rows(
-                supabase_url=supabase_url,
-                supabase_key=supabase_key,
-                table_name=trains_table,
-                date_column=date_column,
-                target_date_iso=target_date_iso,
-            )
-        except RuntimeError as exc:
-            print(f"تنبيه بخصوص جدول القطارات ({trains_table}): {exc}")
+    try:
+        train_rows = fetch_month_rows(
+            supabase_url=supabase_url,
+            supabase_key=supabase_key,
+            table_name="trains_data",
+            month_de=month_de,
+            year_int=year_int,
+        )
+    except RuntimeError as exc:
+        print(f"تنبيه بخصوص جدول القطارات trains_data: {exc}")
 
-    total_daily_hours = sum(extract_hours(r) for r in daily_rows)
-    total_train_hours = sum(extract_hours(r) for r in train_rows)
-    total_hours = total_daily_hours + total_train_hours
+    daily_by_emp = extract_day_hours_by_employee(daily_rows, day_num)
+    trains_by_emp = extract_day_hours_by_employee(train_rows, day_num)
 
-    workers = {
-        name
-        for r in (daily_rows + train_rows)
-        if (name := extract_employee_name(r))
-    }
-    workers_count = len(workers) if workers else len(daily_rows)
+    all_emps = sorted(set(daily_by_emp.keys()) | set(trains_by_emp.keys()))
+    if not all_emps:
+        return f"لا توجد ساعات مسجلة بتاريخ {day_num:02d}.{month_de} {year_int}"
 
-    parts = [
-        f"السجلات اليومية: {len(daily_rows)}",
-        f"العاملون: {workers_count}",
-        f"ساعات العمل: {total_hours:.2f}",
-    ]
-    if train_rows:
-        parts.append(f"ساعات القطارات: {total_train_hours:.2f}")
+    emp_parts = []
+    grand_total = 0.0
 
-    return " | ".join(parts)
+    for emp in all_emps:
+        d_h = daily_by_emp.get(emp, 0.0)
+        t_h = trains_by_emp.get(emp, 0.0)
+        tot = round(d_h + t_h, 2)
+        grand_total = round(grand_total + tot, 2)
+
+        if d_h > 0 and t_h > 0:
+            emp_parts.append(f"{emp}: {tot:.2f}h (يومي {d_h:.2f} + قطار {t_h:.2f})")
+        elif t_h > 0:
+            emp_parts.append(f"{emp}: {tot:.2f}h (قطار)")
+        else:
+            emp_parts.append(f"{emp}: {tot:.2f}h")
+
+    summary = f"المجموع الكلي: {grand_total:.2f}h | " + " | ".join(emp_parts)
+    return summary
 
 
 def format_variable_text(raw_text: str) -> str:
-    """تنظيف نص المتغير من الأسطر الفارغة والأسطر الجديدة لتوافق متطلبات Meta."""
     lines = [line.strip() for line in raw_text.splitlines() if line.strip()]
     cleaned = " | ".join(lines) if lines else "لا توجد بيانات مسجلة"
     while "  " in cleaned:
@@ -214,20 +253,18 @@ def main() -> None:
         get_env_var("WHATSAPP_TEMPLATE_LANG", required=False) or "ar"
     )
 
-    tz = ZoneInfo("Europe/Berlin")
-    now_berlin = datetime.now(tz)
-
-    target_date_iso = (
-        get_env_var("REPORT_DATE_ISO", required=False)
-        or now_berlin.strftime("%Y-%m-%d")
-    )
-    report_date_display = (
-        get_env_var("REPORT_DATE", required=False)
-        or now_berlin.strftime("%d.%m.%Y")
-    )
+    now_berlin = datetime.now(ZoneInfo("Europe/Berlin"))
+    month_de = MONTHS_DE[now_berlin.month]
+    year_int = now_berlin.year
+    day_num = now_berlin.day
+    report_date_display = now_berlin.strftime("%d.%m.%Y")
 
     recipients = parse_recipients(manager_whatsapp)
-    report_summary = build_daily_report_summary(target_date_iso=target_date_iso)
+    report_summary = build_daily_report_summary(
+        month_de=month_de,
+        year_int=year_int,
+        day_num=day_num,
+    )
 
     send_daily_whatsapp_report(
         phone_number_id=phone_number_id,
@@ -242,5 +279,4 @@ def main() -> None:
 
 if __name__ == "__main__":
     main()
-
 
