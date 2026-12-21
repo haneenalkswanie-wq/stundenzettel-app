@@ -580,7 +580,7 @@ def send_whatsapp_pdf_template(
         "Content-Type": "application/json",
     }
 
-    body_params_count = int(get_env("WHATSAPP_BODY_PARAMS_COUNT", required=False) or "0")
+    body_params_count = int(get_env("WHATSAPP_BODY_PARAMS_COUNT", required=False) or "2")
     components: list[dict] = [
         {
             "type": "header",
