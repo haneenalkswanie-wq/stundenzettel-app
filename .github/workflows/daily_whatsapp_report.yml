@@ -2,11 +2,17 @@ name: Daily WhatsApp Report
 
 on:
   schedule:
-    - cron: '0 17 * * *'
+    # تعمل الساعة 06:00 و07:00 UTC والسكربت يرسل فقط عندما تصبح الساعة 08:00 في Europe/Berlin
+    - cron: "0 6,7 * * *"
   workflow_dispatch:
+    inputs:
+      force_send:
+        description: "إرسال فوري للاختبار حتى لو لم تكن الساعة 08:00"
+        required: false
+        default: "true"
 
 jobs:
-  send-daily-report:
+  send-report:
     runs-on: ubuntu-latest
     steps:
       - name: Checkout repository
@@ -28,4 +34,5 @@ jobs:
           MANAGER_WHATSAPP: ${{ secrets.MANAGER_WHATSAPP }}
           SUPABASE_URL: ${{ secrets.SUPABASE_URL }}
           SUPABASE_KEY: ${{ secrets.SUPABASE_KEY }}
+          FORCE_SEND: ${{ github.event.inputs.force_send || 'false' }}
         run: python daily_whatsapp_report.py
