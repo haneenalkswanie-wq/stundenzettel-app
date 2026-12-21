@@ -2,6 +2,7 @@ streamlit
 pandas
 reportlab
 supabase
-fpdf2
+fpdf
 arabic-reshaper
 python-bidi
+fpdf2
