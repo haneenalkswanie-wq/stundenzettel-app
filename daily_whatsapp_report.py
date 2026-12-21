@@ -551,6 +551,115 @@ def upload_pdf_to_whatsapp(phone_id: str, token: str, pdf_path: str) -> str:
     with open(pdf_path, "rb") as f:
         files = {"file": (os.path.basename(pdf_path), f, "application/pdf")}
         data = {"messaging_product": "whatsapp", "type": "application/pdf"}
-        resp = requests.post(url, headers=headers, data=data, files=files, timeout
+        resp = requests.post(url, headers=headers, data=data, files=files, timeout=60)
+
+    if not resp.ok:
+        raise RuntimeError(f"فشل رفع ملف PDF إلى واتساب (HTTP {resp.status_code}): {resp.text}")
+
+    media_id = str(resp.json().get("id") or "").strip()
+    if not media_id:
+        raise RuntimeError(f"لم يتم استلام media_id: {resp.text}")
+    return media_id
+
+
+def send_whatsapp_pdf_template(
+    phone_id: str,
+    token: str,
+    recipients: list[str],
+    pdf_path: str,
+    template_name: str,
+    lang_code: str,
+    date_param: str,
+    summary_param: str,
+) -> None:
+    media_id = upload_pdf_to_whatsapp(phone_id=phone_id, token=token, pdf_path=pdf_path)
+    filename = os.path.basename(pdf_path)
+    url = f"https://graph.facebook.com/v21.0/{phone_id}/messages"
+    headers = {
+        "Authorization": f"Bearer {token}",
+        "Content-Type": "application/json",
+    }
+
+    for to_num in recipients:
+        payload = {
+            "messaging_product": "whatsapp",
+            "recipient_type": "individual",
+            "to": to_num,
+            "type": "template",
+            "template": {
+                "name": template_name,
+                "language": {"code": lang_code},
+                "components": [
+                    {
+                        "type": "header",
+                        "parameters": [
+                            {
+                                "type": "document",
+                                "document": {
+                                    "id": media_id,
+                                    "filename": filename,
+                                },
+                            }
+                        ],
+                    },
+                    {
+                        "type": "body",
+                        "parameters": [
+                            {"type": "text", "text": date_param},
+                            {"type": "text", "text": summary_param[:900]},
+                        ],
+                    },
+                ],
+            },
+        }
+        resp = requests.post(url, headers=headers, json=payload, timeout=30)
+        if not resp.ok:
+            raise RuntimeError(f"فشل إرسال PDF إلى {to_num} (HTTP {resp.status_code}): {resp.text}")
+        print(f"تم إرسال ملف PDF ({filename}) إلى {to_num} بنجاح.")
+
+
+def main() -> None:
+    berlin_tz = ZoneInfo("Europe/Berlin")
+    now_berlin = datetime.now(berlin_tz)
+
+    force_send = get_env("FORCE_SEND", required=False).lower() == "true"
+    if not force_send and now_berlin.hour != 8:
+        print(
+            f"الوقت الحالي في Europe/Berlin هو {now_berlin.strftime('%Y-%m-%d %H:%M')} "
+            f"(وليس 08:xx). سيتم التخطي حتى الساعة 08:00 صباحاً."
+        )
+        return
+
+    yesterday_dt = now_berlin - timedelta(days=1)
+    data = build_report_data(yesterday_dt)
+
+    summary_txt = (
+        f"عمال أمس: {data['active_count']} | ساعات الشركة أمس: {data['y_company_hours']:.2f}h "
+        f"(الشهر: {data['m_company_hours']:.2f}h) | القطارات: {data['y_trains_count']} ({data['y_trains_hours']:.2f}h) | "
+        f"الأسبوع: {data['last_7_hours']:.2f}h مقابل {data['prev_7_hours']:.2f}h"
+    )
+
+    phone_id = get_env("WHATSAPP_PHONE_ID")
+    token = get_env("WHATSAPP_TOKEN")
+    recipients = parse_recipients(get_env("MANAGER_WHATSAPP"))
+    template_name = get_env("WHATSAPP_TEMPLATE_NAME", required=False) or "daily_clean_care_report"
+    lang_code = get_env("WHATSAPP_TEMPLATE_LANG", required=False) or "ar"
+
+    pdf_filename = f"Tagesbericht_CleanAndCare_{data['y_date_str']}.pdf"
+    with tempfile.TemporaryDirectory() as tmpdir:
+        pdf_path = os.path.join(tmpdir, pdf_filename)
+        generate_pdf_report(data, pdf_path)
+        send_whatsapp_pdf_template(
+            phone_id=phone_id,
+            token=token,
+            recipients=recipients,
+            pdf_path=pdf_path,
+            template_name=template_name,
+            lang_code=lang_code,
+            date_param=data["y_date_str"],
+            summary_param=summary_txt,
+        )
+
+
 if __name__ == "__main__":
     main()
