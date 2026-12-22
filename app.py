@@ -15,6 +15,7 @@ import arabic_reshaper
 from bidi.algorithm import get_display
 
 
+
 def _register_arabic_font():
   font_candidates = [
       "/usr/share/fonts/truetype/dejavu/DejaVuSans.ttf",
@@ -1681,6 +1682,37 @@ elif page == t["p3"]:
   places_list = load_places()
   cities_list = load_cities()
 
+  def get_place_monthly_limit(place_name: str, month_de: str, year_num: int) -> float:
+    try:
+      res = (
+          supabase.table("place_monthly_hours")
+          .select("max_hours")
+          .eq("place_name", str(place_name).strip())
+          .eq("month", month_de)
+          .eq("year", int(year_num))
+          .limit(1)
+          .execute()
+      )
+      if res.data and len(res.data) > 0:
+        val = res.data[0].get("max_hours")
+        if val is not None:
+          return float(str(val).replace(",", "."))
+    except Exception:
+      pass
+    return 0.0
+
+  def upsert_place_monthly_limit(place_name: str, month_de: str, year_num: int, max_hrs: float) -> None:
+    payload = {
+        "place_name": str(place_name).strip(),
+        "month": month_de,
+        "year": int(year_num),
+        "max_hours": round(float(max_hrs), 2),
+    }
+    supabase.table("place_monthly_hours").upsert(
+        payload,
+        on_conflict="place_name,month,year",
+    ).execute()
+
   col1, col2, col3 = st.columns(3)
   with col1:
     selected_loc_place = st.selectbox(t["place_label"], places_list, key="loc_place_select") if places_list else st.warning("Kein Ort vorhanden")
@@ -1827,6 +1859,49 @@ elif page == t["p3"]:
       st.metric("Übrige Tage (Mo–Sa ohne Feiertag):", f"{regular_days_sum:.2f} St.")
     with m3:
       st.metric(t["sum_label"], f"{total_loc_sum:.2f} St.")
+
+    # ==========================================================
+    # ⏱️ الحد الشهري لساعات المكان (Monatliches Stundenlimit pro Ort)
+    # ==========================================================
+    st.markdown("---")
+    st.subheader(f"⏱️ الحد الشهري لساعات المكان ({selected_loc_place} - {loc_month} {year_int})")
+
+    current_place_limit = get_place_monthly_limit(selected_loc_place, loc_month, year_int)
+
+    lim_col1, lim_col2 = st.columns([2, 1])
+    with lim_col1:
+      new_place_limit = st.number_input(
+          "الحد الأقصى للساعات بالشهر / Max. Stunden pro Monat:",
+          min_value=0.0,
+          step=1.0,
+          value=float(current_place_limit),
+          key=f"p3_place_limit_{selected_loc_place}_{loc_month}_{year_int}",
+      )
+    with lim_col2:
+      st.markdown("<br>", unsafe_allow_html=True)
+      if st.button("💾 حفظ الحد الشهري للمكان", key="p3_save_place_limit_btn"):
+        try:
+          upsert_place_monthly_limit(selected_loc_place, loc_month, year_int, new_place_limit)
+          st.cache_data.clear()
+          st.success("✅ تم حفظ الحد الشهري للمكان بنجاح!")
+          st.rerun()
+        except Exception as exc:
+          st.error(f"تعذر حفظ الحد الشهري للمكان: {exc}")
+
+    if current_place_limit > 0:
+      remaining_place_hrs = round(current_place_limit - total_loc_sum, 2)
+      lm1, lm2, lm3 = st.columns(3)
+      with lm1:
+        st.metric("الحد المسموح / Max. Stunden:", f"{current_place_limit:.2f} St.")
+      with lm2:
+        st.metric("المسجل بالشهر / Aktuell:", f"{total_loc_sum:.2f} St.")
+      with lm3:
+        st.metric("المتبقي / Rest:", f"{remaining_place_hrs:+.2f} St.")
+
+      if remaining_place_hrs < 0:
+        st.error(f"⚠️ تم تجاوز الحد الشهري للمكان ({selected_loc_place}) بمقدار {abs(remaining_place_hrs):.2f} ساعة.")
+      elif remaining_place_hrs <= 15:
+        st.warning(f"⏳ الساعات المتبقية للمكان ({selected_loc_place}) قليلة: {remaining_place_hrs:.2f} ساعة.")
 
     st.markdown("---")
     loc_pdf_data = generate_single_location_pdf(selected_loc_place, loc_month, year_int, loc_df, total_loc_sum)
