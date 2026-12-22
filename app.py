@@ -13,6 +13,9 @@ import streamlit as st
 from supabase import Client, create_client
 import arabic_reshaper
 from bidi.algorithm import get_display
+import base64
+from datetime import date
+
 
 
 
@@ -632,6 +635,7 @@ if not is_arabic:
         "p10": "👕 Arbeitskleidung",
         "p11": "📊 Gesamtübersicht Mitarbeiter",
         "p12": "🚗 Fuhrparkverwaltung",
+        "p13": "🏥 Abwesenheitsverwaltung",
         "emp_label": "Mitarbeiter wählen:",
         "month_label": "Monat auswählen:",
         "year_label": "Jahr auswählen:",
@@ -664,6 +668,7 @@ else:
         "p10": "👕 Arbeitskleidung",
         "p11": "📊 Gesamtübersicht Mitarbeiter",
         "p12": "🚗 Fuhrparkverwaltung",
+        "p13": "🏥 Abwesenheitsverwaltung",
         "emp_label": "Mitarbeiter wählen:",
         "month_label": "Monat auswählen:",
         "year_label": "Jahr auswählen:",
@@ -697,6 +702,7 @@ page = st.sidebar.radio(
         t["p10"],
         t["p11"],
         t["p12"],
+        t["p13"],
     ],
 )
 
@@ -4035,3 +4041,290 @@ elif page == t["p12"]:
     st.dataframe(pd.DataFrame(log_rows), use_container_width=True, hide_index=True)
   else:
     st.info("لا توجد سجلات حركات بعد.")
+
+
+
+
+
+# ==========================================================
+# 🏥 Abwesenheitsverwaltung (الإجازات والمرضيات)
+# ==========================================================
+elif page == t["p13"]:
+  st.title("🏥 Clean & Care GmbH - Abwesenheitsverwaltung")
+  st.markdown("**Am Messezentrum 6, 5020 Salzburg**")
+
+  month_map = {
+      "Januar": 1, "Februar": 2, "März": 3, "April": 4, "Mai": 5, "Juni": 6,
+      "Juli": 7, "August": 8, "September": 9, "Oktober": 10, "November": 11, "Dezember": 12
+  }
+
+  def _parse_iso_date(val):
+    if not val:
+      return None
+    try:
+      return date.fromisoformat(str(val).strip()[:10])
+    except Exception:
+      return None
+
+  def _overlap_days_in_month(d_start: date, d_end: date, y_num: int, m_num: int) -> float:
+    m_start = date(y_num, m_num, 1)
+    m_end = pd.Period(f"{y_num}-{m_num}").end_time.date()
+    eff_start = max(d_start, m_start)
+    eff_end = min(d_end, m_end)
+    if eff_end < eff_start:
+      return 0.0
+    return float((eff_end - eff_start).days + 1)
+
+  # دالة مساعدة لربط الغياب ببرنامج توزيع العمال:
+  # ترجع قاموساً {اسم_العامل: {"type": "Urlaub"|"Krankenstand", "start_date": ..., "end_date": ..., "notes": ...}}
+  def get_absent_employees_on_date(target_dt: date) -> dict:
+    absent_map = {}
+    try:
+      res = supabase.table("employee_absences").select("*").execute()
+      for rec in (res.data or []):
+        s_dt = _parse_iso_date(rec.get("start_date"))
+        e_dt = _parse_iso_date(rec.get("end_date"))
+        if s_dt and e_dt and s_dt <= target_dt <= e_dt:
+          emp_n = str(rec.get("employee_name") or "").strip()
+          if emp_n:
+            absent_map[emp_n] = {
+                "type": rec.get("absence_type", ""),
+                "start_date": rec.get("start_date"),
+                "end_date": rec.get("end_date"),
+                "notes": rec.get("notes") or "",
+            }
+    except Exception:
+      pass
+    return absent_map
+
+  # جلب قائمة العمال المتاحة في التطبيق
+  try:
+    emp_list = load_employees() if "load_employees" in globals() else []
+  except Exception:
+    emp_list = []
+
+  if not emp_list:
+    try:
+      r_emp = supabase.table("daily_hours").select("employee_name").execute()
+      emp_list = sorted({str(x.get("employee_name")).strip() for x in (r_emp.data or []) if x.get("employee_name")})
+    except Exception:
+      emp_list = []
+
+  # ----------------------------------------------------------
+  # 1) تحديد حصة الإجازة الشهرية لكل عامل + عرض الرصيد المتبقي
+  # ----------------------------------------------------------
+  st.subheader("📅 حصة الإجازة الشهرية والرصيد المتبقي (Urlaubskontingent & Resturlaub)")
+
+  q_col1, q_col2 = st.columns(2)
+  with q_col1:
+    abs_month = st.selectbox(t.get("month_label", "Monat"), months_list_de, index=default_month_index, key="abs_month_sel")
+  with q_col2:
+    abs_year = st.selectbox(t.get("year_label", "Jahr"), years_list, index=default_year_index, key="abs_year_sel")
+
+  abs_m_num = month_map.get(abs_month, 12)
+  abs_y_int = int(abs_year)
+
+  try:
+    quotas_res = (
+        supabase.table("employee_leave_quotas")
+        .select("*")
+        .eq("month", abs_month)
+        .eq("year", abs_y_int)
+        .execute()
+    )
+    quotas_map = {
+        str(r.get("employee_name")).strip(): float(r.get("monthly_urlaub_days") or 0.0)
+        for r in (quotas_res.data or [])
+        if r.get("employee_name")
+    }
+  except Exception:
+    quotas_map = {}
+
+  try:
+    all_abs_res = supabase.table("employee_absences").select("*").order("start_date", desc=True).execute()
+    all_abs_rows = all_abs_res.data or []
+  except Exception as exc:
+    st.error(f"تعذر قراءة سجلات الغياب: {exc}")
+    all_abs_rows = []
+
+  with st.form("fleet_set_quota_form"):
+    qc1, qc2, qc3 = st.columns([2, 1, 1])
+    with qc1:
+      q_emp = st.selectbox("العامل / Mitarbeiter:", emp_list if emp_list else [""], key="q_emp_select")
+    with qc2:
+      existing_q = quotas_map.get(str(q_emp).strip(), 0.0) if q_emp else 0.0
+      q_days = st.number_input("أيام الإجازة المسموحة بالشهر:", min_value=0.0, max_value=31.0, step=0.5, value=float(existing_q))
+    with qc3:
+      st.markdown("<br>", unsafe_allow_html=True)
+      save_q_btn = st.form_submit_button("💾 حفظ الحصة الشهرية")
+
+    if save_q_btn:
+      if not (q_emp or "").strip():
+        st.warning("يرجى اختيار العامل.")
+      else:
+        try:
+          supabase.table("employee_leave_quotas").upsert(
+              {
+                  "employee_name": str(q_emp).strip(),
+                  "month": abs_month,
+                  "year": abs_y_int,
+                  "monthly_urlaub_days": float(q_days),
+                  "updated_at": datetime.utcnow().isoformat(),
+              },
+              on_conflict="employee_name,month,year",
+          ).execute()
+          st.success("✅ تم حفظ حصة الإجازة الشهرية للعامل!")
+          st.rerun()
+        except Exception as exc:
+          st.error(f"تعذر حفظ الحصة الشهرية: {exc}")
+
+  # جدول الرصيد المتبقي لكل عامل في الشهر المختار
+  balance_rows = []
+  tracked_employees = sorted(set(emp_list) | set(quotas_map.keys()) | {
+      str(r.get("employee_name")).strip() for r in all_abs_rows if r.get("employee_name")
+  })
+
+  for e_name in tracked_employees:
+    if not e_name:
+      continue
+    quota_val = float(quotas_map.get(e_name, 0.0))
+    used_urlaub = 0.0
+    used_krank = 0.0
+
+    for r in all_abs_rows:
+      if str(r.get("employee_name") or "").strip() != e_name:
+        continue
+      s_dt = _parse_iso_date(r.get("start_date"))
+      e_dt = _parse_iso_date(r.get("end_date"))
+      if s_dt and e_dt:
+        ov_days = _overlap_days_in_month(s_dt, e_dt, abs_y_int, abs_m_num)
+        if ov_days > 0:
+          if r.get("absence_type") == "Urlaub":
+            used_urlaub += ov_days
+          elif r.get("absence_type") == "Krankenstand":
+            used_krank += ov_days
+
+    rest_urlaub = round(quota_val - used_urlaub, 2)
+    balance_rows.append({
+        "Mitarbeiter": e_name,
+        "Urlaub / Monat": round(quota_val, 2),
+        "Genommen (Urlaub)": round(used_urlaub, 2),
+        "Resturlaub": rest_urlaub,
+        "Krankenstand (Tage)": round(used_krank, 2),
+    })
+
+  if balance_rows:
+    st.dataframe(pd.DataFrame(balance_rows), use_container_width=True, hide_index=True)
+  else:
+    st.info("لا توجد بيانات رصيد إجازات لهذا الشهر بعد.")
+
+  # ----------------------------------------------------------
+  # 2) تسجيل إجازة (Urlaub) أو مرضية (Krankenstand مع رفع PDF)
+  # ----------------------------------------------------------
+  st.markdown("---")
+  st.subheader("➕ تسجيل إجازة أو مرضية (Urlaub / Krankenstand)")
+
+  with st.form("fleet_add_absence_form", clear_on_submit=True):
+    ac1, ac2, ac3 = st.columns(3)
+    with ac1:
+      ab_emp = st.selectbox("العامل / Mitarbeiter:", emp_list if emp_list else [""], key="ab_emp_select")
+      ab_type = st.selectbox("نوع الغياب:", ["Urlaub", "Krankenstand"])
+    with ac2:
+      ab_start = st.date_input("من تاريخ / Von:", value=date.today())
+      ab_end = st.date_input("إلى تاريخ / Bis:", value=date.today())
+    with ac3:
+      ab_pdf_file = None
+      if ab_type == "Krankenstand":
+        ab_pdf_file = st.file_uploader("رفع ملف Krankenstand (PDF إلزامي للمرضية):", type=["pdf"])
+      else:
+        ab_pdf_file = st.file_uploader("مرفق PDF (اختياري):", type=["pdf"])
+      ab_notes = st.text_input("ملاحظات / Notiz:")
+
+    if st.form_submit_button("✅ حفظ سجل الغياب"):
+      if not (ab_emp or "").strip():
+        st.warning("يرجى اختيار العامل.")
+      elif ab_end < ab_start:
+        st.error("تاريخ النهاية يجب أن يكون مساوياً لتاريخ البداية أو بعده.")
+      elif ab_type == "Krankenstand" and ab_pdf_file is None:
+        st.error("يرجى رفع ملف PDF الخاص بالـ Krankenstand قبل الحفظ.")
+      else:
+        calc_days = float((ab_end - ab_start).days + 1)
+        pdf_name = None
+        pdf_b64 = None
+        if ab_pdf_file is not None:
+          pdf_name = ab_pdf_file.name
+          pdf_b64 = base64.b64encode(ab_pdf_file.getvalue()).decode("utf-8")
+
+        try:
+          supabase.table("employee_absences").insert({
+              "employee_name": str(ab_emp).strip(),
+              "absence_type": ab_type,
+              "start_date": ab_start.isoformat(),
+              "end_date": ab_end.isoformat(),
+              "days_count": calc_days,
+              "pdf_filename": pdf_name,
+              "pdf_base64": pdf_b64,
+              "notes": (ab_notes or "").strip(),
+          }).execute()
+          st.success(f"✅ تم تسجيل {ab_type} ({calc_days:g} يوم) للعامل {ab_emp} بنجاح!")
+          st.rerun()
+        except Exception as exc:
+          st.error(f"تعذر حفظ سجل الغياب: {exc}")
+
+  # ----------------------------------------------------------
+  # 3) سجل الغيابات وتحميل ملفات Krankenstand PDF
+  # ----------------------------------------------------------
+  st.markdown("---")
+  st.subheader("📄 سجل الغيابات وملفات Krankenstand (PDF)")
+
+  if all_abs_rows:
+    disp_rows = []
+    for r in all_abs_rows:
+      disp_rows.append({
+          "ID": r.get("id"),
+          "Mitarbeiter": r.get("employee_name", ""),
+          "Typ": r.get("absence_type", ""),
+          "Von": r.get("start_date", ""),
+          "Bis": r.get("end_date", ""),
+          "Tage": r.get("days_count", ""),
+          "PDF-Datei": r.get("pdf_filename") or "-",
+          "Notiz": r.get("notes") or "",
+      })
+    st.dataframe(pd.DataFrame(disp_rows), use_container_width=True, hide_index=True)
+
+    # تحميل ملف PDF لأي سجل يحتوي على ملف مرفق
+    pdf_records = [r for r in all_abs_rows if r.get("pdf_base64")]
+    if pdf_records:
+      dl_opts = {
+          f"#{r.get('id')} | {r.get('employee_name')} | {r.get('absence_type')} ({r.get('start_date')}) - {r.get('pdf_filename') or 'file.pdf'}": r
+          for r in pdf_records
+      }
+      sel_dl = st.selectbox("اختر ملف PDF لتحميله أو معاينته:", list(dl_opts.keys()), key="ab_pdf_dl_sel")
+      rec_dl = dl_opts[sel_dl]
+      try:
+        raw_pdf_bytes = base64.b64decode(rec_dl["pdf_base64"])
+        st.download_button(
+            label=f"⬇️ تحميل {rec_dl.get('pdf_filename') or 'Krankenstand.pdf'}",
+            data=raw_pdf_bytes,
+            file_name=rec_dl.get("pdf_filename") or f"Krankenstand_{rec_dl.get('employee_name')}_{rec_dl.get('start_date')}.pdf",
+            mime="application/pdf",
+            key=f"ab_dl_btn_{rec_dl.get('id')}",
+        )
+      except Exception as exc:
+        st.warning(f"تعذر فك ترميز ملف PDF: {exc}")
+  else:
+    st.info("لا توجد سجلات إجازات أو مرضيات مسجلة حتى الآن.")
+
+  # ----------------------------------------------------------
+  # 4) معاينة الغائبين لتاريخ معين (لربط التوزيع)
+  # ----------------------------------------------------------
+  st.markdown("---")
+  st.subheader("🔗 معاينة العمال الغائبين في تاريخ محدد (للتوزيع)")
+  check_dist_date = st.date_input("اختر تاريخ التوزيع لفحص الغيابات:", value=date.today(), key="ab_check_dist_date")
+  absent_today_map = get_absent_employees_on_date(check_dist_date)
+  if absent_today_map:
+    st.warning("العمال التاليون في إجازة أو مرضية في هذا التاريخ ولا يُنصح بتوزيعهم:")
+    for emp_k, info_k in absent_today_map.items():
+      st.write(f"• **{emp_k}** — `{info_k['type']}` ({info_k['start_date']} إلى {info_k['end_date']})")
+  else:
+    st.success(f"✅ جميع العمال متاحون بتاريخ {check_dist_date.isoformat()} (لا يوجد غياب مسجل).")
