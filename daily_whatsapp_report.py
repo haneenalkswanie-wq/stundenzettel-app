@@ -261,18 +261,18 @@ def build_report_data(yesterday_dt: datetime) -> dict:
 
             if is_yesterday:
                 if time_err:
-                    incomplete_issues.append(f"{emp} (يومي/خانة {slot}): خلل في Beginn/Ende")
+                    incomplete_issues.append(f"{emp} (Täglich/Block {slot}): Fehler bei Beginn/Ende")
                 if (has_b or has_e) and not ort:
-                    incomplete_issues.append(f"{emp} (يومي/خانة {slot}): ساعات بدون Ort/فندق")
+                    incomplete_issues.append(f"{emp} (Täglich/Block {slot}): Stunden ohne Ort/Hotel")
                 if ort and not (has_b and has_e):
-                    incomplete_issues.append(f"{emp} (يومي/خانة {slot}): '{ort}' بدون Beginn/Ende")
+                    incomplete_issues.append(f"{emp} (Täglich/Block {slot}): '{ort}' ohne Beginn/Ende")
                 if has_p and not (has_b and has_e):
-                    incomplete_issues.append(f"{emp} (يومي/خانة {slot}): Pause بدون أوقات")
+                    incomplete_issues.append(f"{emp} (Täglich/Block {slot}): Pause ohne Zeiten")
 
                 if net_slot > 0:
-                    place_label = ort if ort else "مكان غير محدد"
+                    place_label = ort if ort else "Ort nicht angegeben"
                     place_y_hours[place_label] = round(place_y_hours[place_label] + net_slot, 2)
-                    mapped_city = place_to_city.get(place_label.lower()) or emp_to_city.get(emp) or "غير محددة"
+                    mapped_city = place_to_city.get(place_label.lower()) or emp_to_city.get(emp) or "Nicht angegeben"
                     city_y_hours[mapped_city] = round(city_y_hours[mapped_city] + net_slot, 2)
 
             row_total += net_slot
@@ -281,8 +281,8 @@ def build_report_data(yesterday_dt: datetime) -> dict:
         effective_day_hrs = round(row_total if row_total > 0 else fallback_total, 2)
 
         if is_yesterday and not has_any_slot and fallback_total > 0:
-            place_y_hours["مكان غير محدد"] = round(place_y_hours["مكان غير محدد"] + fallback_total, 2)
-            mapped_city = emp_to_city.get(emp) or "غير محددة"
+            place_y_hours["Ort nicht angegeben"] = round(place_y_hours["Ort nicht angegeben"] + fallback_total, 2)
+            mapped_city = emp_to_city.get(emp) or "Nicht angegeben"
             city_y_hours[mapped_city] = round(city_y_hours[mapped_city] + fallback_total, 2)
 
         if effective_day_hrs > 0:
@@ -309,17 +309,17 @@ def build_report_data(yesterday_dt: datetime) -> dict:
                 if zug:
                     y_trains_count += 1
                     if not (has_v and has_b):
-                        incomplete_issues.append(f"{emp} (قطار/{zug}): محدد بدون Von/Bis")
+                        incomplete_issues.append(f"{emp} (Zug/{zug}): angegeben ohne Von/Bis")
                 elif has_v or has_b:
                     y_trains_count += 1
-                    incomplete_issues.append(f"{emp} (قطار/خانة {slot}): أوقات بدون اسم القطار")
+                    incomplete_issues.append(f"{emp} (Zug/Block {slot}): Zeiten ohne Zugnamen")
 
                 if time_err:
-                    incomplete_issues.append(f"{emp} (قطار/خانة {slot}): خلل في Von/Bis")
+                    incomplete_issues.append(f"{emp} (Zug/Block {slot}): Fehler bei Von/Bis")
 
                 if slot_hrs > 0:
                     y_trains_hours = round(y_trains_hours + slot_hrs, 2)
-                    mapped_city = emp_to_city.get(emp) or "غير محددة"
+                    mapped_city = emp_to_city.get(emp) or "Nicht angegeben"
                     city_y_hours[mapped_city] = round(city_y_hours[mapped_city] + slot_hrs, 2)
 
             row_train_hrs += slot_hrs
@@ -392,23 +392,23 @@ def build_report_data(yesterday_dt: datetime) -> dict:
         if limit_h > 0:
             rem = round(limit_h - m_h, 2)
             if rem < 0:
-                low_or_over_emp_notes.append(f"{emp}: متجاوز للحد ({m_h:.2f}/{limit_h:.2f}h، زائد {abs(rem):.2f}h)")
-                anomalies.append(f"تجاوز الحد الشهري للعامل {emp} بـ {abs(rem):.2f}h")
+                low_or_over_emp_notes.append(f"{emp}: Limit überschritten ({m_h:.2f}/{limit_h:.2f}h, +{abs(rem):.2f}h)")
+                anomalies.append(f"Monatslimit überschritten bei {emp} um +{abs(rem):.2f}h")
             elif rem <= 15:
-                low_or_over_emp_notes.append(f"{emp}: ساعات متبقية قليلة ({rem:.2f}h من {limit_h:.2f}h)")
+                low_or_over_emp_notes.append(f"{emp}: Reststunden gering ({rem:.2f}h von {limit_h:.2f}h)")
 
         if 0 < y_h < 3.0:
-            low_or_over_emp_notes.append(f"{emp}: ساعات قليلة أمس ({y_h:.2f}h)")
+            low_or_over_emp_notes.append(f"{emp}: Wenige Stunden gestern ({y_h:.2f}h)")
         if y_h > 10.5:
-            anomalies.append(f"ساعات مرتفعة أمس للعامل {emp}: {y_h:.2f}h")
+            anomalies.append(f"Hohe Stunden gestern bei {emp}: {y_h:.2f}h")
 
     if prev_7_hours > 0:
         pct_change = ((last_7_hours - prev_7_hours) / prev_7_hours) * 100.0
         if abs(pct_change) >= 25.0:
-            anomalies.append(f"تغير أسبوعي ملحوظ ({pct_change:+.1f}%) مقارنة بالأسبوع السابق")
+            anomalies.append(f"Deutliche Wochenänderung ({pct_change:+.1f}%) im Vergleich zur Vorwoche")
 
     if yesterday_dt.weekday() == 6 and y_company_hours > 0:
-        anomalies.append(f"تسجيل عمل يوم الأحد ({y_company_hours:.2f}h)")
+        anomalies.append(f"Arbeit am Sonntag erfasst ({y_company_hours:.2f}h)")
 
     return {
         "y_date_str": y_date_str,
@@ -655,9 +655,9 @@ def main() -> None:
     data = build_report_data(yesterday_dt)
 
     summary_txt = (
-        f"عمال أمس: {data['active_count']} | ساعات الشركة أمس: {data['y_company_hours']:.2f}h "
-        f"(الشهر: {data['m_company_hours']:.2f}h) | القطارات: {data['y_trains_count']} ({data['y_trains_hours']:.2f}h) | "
-        f"الأسبوع: {data['last_7_hours']:.2f}h مقابل {data['prev_7_hours']:.2f}h"
+        f"Mitarbeiter gestern: {data['active_count']} | Unternehmensstunden gestern: {data['y_company_hours']:.2f}h "
+        f"(Monat: {data['m_company_hours']:.2f}h) | Züge: {data['y_trains_count']} ({data['y_trains_hours']:.2f}h) | "
+        f"Woche: {data['last_7_hours']:.2f}h vs. {data['prev_7_hours']:.2f}h"
     )
 
     phone_id = get_env("WHATSAPP_PHONE_ID")
