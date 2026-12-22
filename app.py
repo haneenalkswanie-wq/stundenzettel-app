@@ -630,7 +630,8 @@ if not is_arabic:
         "p8": "🚆 Zug-Fahrten (Züge)",
         "p9": "📦 Lager & Material",
         "p10": "👕 Arbeitskleidung",
-             "p11": "📊 Gesamtübersicht Mitarbeiter",
+        "p11": "📊 Gesamtübersicht Mitarbeiter",
+        "p12": "🚗 Fuhrparkverwaltung",
         "emp_label": "Mitarbeiter wählen:",
         "month_label": "Monat auswählen:",
         "year_label": "Jahr auswählen:",
@@ -662,6 +663,7 @@ else:
         "p9": "📦 Lager & Material",
         "p10": "👕 Arbeitskleidung",
         "p11": "📊 Gesamtübersicht Mitarbeiter",
+        "p12": "🚗 Fuhrparkverwaltung",
         "emp_label": "Mitarbeiter wählen:",
         "month_label": "Monat auswählen:",
         "year_label": "Jahr auswählen:",
@@ -694,6 +696,7 @@ page = st.sidebar.radio(
         t["p9"],
         t["p10"],
         t["p11"],
+        t["p12"],
     ],
 )
 
@@ -3647,3 +3650,388 @@ elif page == t["p11"]:
       st.metric("Nachtstunden (Zug 2):", f"{emp_only_night_sum:.2f} St.")
     with c_sum:
       st.metric(t["sum_label"], f"{final_sum_val:.2f} St.")
+
+
+
+# ==========================================================
+# 🚗 Fuhrparkverwaltung (إدارة أسطول السيارات)
+# ==========================================================
+elif page == t["p12"]:
+  from datetime import date
+
+  st.title("🚗 Clean & Care GmbH - Fuhrparkverwaltung")
+  st.markdown("**Am Messezentrum 6, 5020 Salzburg**")
+
+  today_date = date.today()
+  tomorrow_date = today_date + timedelta(days=1)
+  is_monday_today = (today_date.weekday() == 0)
+
+  def _safe_float(val, default=None):
+    if val is None or str(val).strip() == "" or str(val).lower() in ("none", "nan"):
+      return default
+    try:
+      return float(str(val).replace(",", ".").strip())
+    except Exception:
+      return default
+
+  def _safe_date(val):
+    if not val or str(val).strip() == "" or str(val).lower() in ("none", "nan"):
+      return None
+    try:
+      return date.fromisoformat(str(val).strip()[:10])
+    except Exception:
+      return None
+
+  def load_fleet_vehicles():
+    try:
+      res = supabase.table("fleet_vehicles").select("*").order("plate_number").execute()
+      return res.data if res.data else []
+    except Exception as exc:
+      st.error(f"تعذر قراءة جدول السيارات (fleet_vehicles): {exc}")
+      return []
+
+  def load_fleet_logs(limit_rows: int = 30):
+    try:
+      res = (
+          supabase.table("fleet_logs")
+          .select("*, fleet_vehicles(plate_number, vehicle_name)")
+          .order("created_at", desc=True)
+          .limit(limit_rows)
+          .execute()
+      )
+      return res.data if res.data else []
+    except Exception:
+      return []
+
+  def add_fleet_log(vehicle_id: int, event_type: str, driver: str, km_val, note_text: str):
+    payload = {
+        "vehicle_id": int(vehicle_id),
+        "event_type": event_type,
+        "driver_name": (driver or "").strip(),
+        "km_reading": float(km_val) if km_val is not None else None,
+        "notes": (note_text or "").strip(),
+    }
+    supabase.table("fleet_logs").insert(payload).execute()
+
+  vehicles = load_fleet_vehicles()
+
+  # ----------------------------------------------------------
+  # 🔔 لوحة التنبيهات الفورية للمواعيد وفحص الاثنين
+  # ----------------------------------------------------------
+  st.subheader("🔔 التنبيهات الفورية للمواعيد (Termine & Hinweise)")
+
+  if is_monday_today:
+    st.info("🧹 اليوم هو **الاثنين**: موعد فحص نظافة السيارات اليومي (**Montags-Sauberkeitscheck**).")
+
+  alerts_found = False
+  for v in vehicles:
+    plate = v.get("plate_number", "")
+    v_name = v.get("vehicle_name", "")
+    label_v = f"{v_name} ({plate})" if v_name else plate
+
+    cur_km = _safe_float(v.get("current_km"), 0.0)
+    oil_km = _safe_float(v.get("next_oil_change_km"), None)
+    oil_warn_km = _safe_float(v.get("oil_warn_km_threshold"), 500.0) or 500.0
+    oil_dt = _safe_date(v.get("next_oil_change_date"))
+    srv_dt = _safe_date(v.get("next_service_date"))
+    pk_dt = _safe_date(v.get("pickerl_due_date"))
+    last_clean = _safe_date(v.get("last_clean_check_date"))
+    clean_stat = (v.get("clean_check_status") or "Offen").strip()
+
+    # تنبيه غيار الزيت قبل بيوم (بالتاريخ أو بقرب الكيلومتر)
+    if oil_dt == tomorrow_date:
+      alerts_found = True
+      st.warning(f"🛢️ تنبيه غيار زيت: غداً ({tomorrow_date.isoformat()}) موعد غيار الزيت للسيارة **{label_v}**.")
+    elif oil_dt is not None and oil_dt < today_date:
+      alerts_found = True
+      st.error(f"🛢️ متأخر غيار الزيت: موعد غيار الزيت للسيارة **{label_v}** كان بتاريخ {oil_dt.isoformat()}.")
+
+    if oil_km is not None:
+      km_left = oil_km - cur_km
+      if km_left <= 0:
+        alerts_found = True
+        st.error(f"🛢️ حان وقت غيار الزيت بالكيلومتر للسيارة **{label_v}** (الحالي: {cur_km:.0f} كم / المستهدف: {oil_km:.0f} كم).")
+      elif km_left <= oil_warn_km:
+        alerts_found = True
+        st.warning(f"🛢️ اقتراب موعد غيار الزيت للسيارة **{label_v}**: متبقي **{km_left:.0f} كم** فقط (المستهدف: {oil_km:.0f} كم).")
+
+    # تنبيه الـ Pickerl والصيانة خلال 14 يوماً أو متأخر
+    if pk_dt is not None:
+      days_to_pk = (pk_dt - today_date).days
+      if days_to_pk < 0:
+        alerts_found = True
+        st.error(f"📄 انتهى أو تأخر موعد الـ **Pickerl** للسيارة **{label_v}** ({pk_dt.isoformat()}).")
+      elif days_to_pk <= 14:
+        alerts_found = True
+        st.warning(f"📄 اقتراب موعد الـ **Pickerl** للسيارة **{label_v}** خلال {days_to_pk} يوم ({pk_dt.isoformat()}).")
+
+    if srv_dt is not None:
+      days_to_srv = (srv_dt - today_date).days
+      if days_to_srv < 0:
+        alerts_found = True
+        st.error(f"🔧 تأخر موعد الصيانة للسيارة **{label_v}** ({srv_dt.isoformat()}).")
+      elif days_to_srv <= 7:
+        alerts_found = True
+        st.warning(f"🔧 اقتراب موعد الصيانة للسيارة **{label_v}** خلال {days_to_srv} يوم ({srv_dt.isoformat()}).")
+
+    if is_monday_today and (last_clean != today_date or clean_stat != "OK"):
+      alerts_found = True
+      st.warning(f"🧹 فحص نظافة يوم الاثنين مطلوب للسيارة **{label_v}** (الحالة الحالية: {clean_stat}).")
+
+  if not alerts_found and not is_monday_today:
+    st.success("✅ لا توجد تنبيهات عاجلة اليوم لجميع السيارات.")
+
+  # ----------------------------------------------------------
+  # 📋 جدول ملخص السيارات
+  # ----------------------------------------------------------
+  st.markdown("---")
+  st.subheader("📋 نظرة عامة على الأسطول (Fahrzeugübersicht)")
+
+  if vehicles:
+    summary_rows = []
+    for v in vehicles:
+      cur_km = _safe_float(v.get("current_km"), 0.0)
+      oil_km = _safe_float(v.get("next_oil_change_km"), None)
+      rest_oil_km = round(oil_km - cur_km, 1) if oil_km is not None else None
+      summary_rows.append({
+          "Kennzeichen": v.get("plate_number", ""),
+          "Fahrzeug": v.get("vehicle_name", ""),
+          "Fahrer": v.get("driver_name", ""),
+          "Status": v.get("status", ""),
+          "KM-Stand": cur_km,
+          "Ölwechsel (KM)": oil_km if oil_km is not None else "-",
+          "Rest bis Öl (KM)": rest_oil_km if rest_oil_km is not None else "-",
+          "Öl-Datum": v.get("next_oil_change_date") or "-",
+          "Service": v.get("next_service_date") or "-",
+          "Pickerl": v.get("pickerl_due_date") or "-",
+          "Mo-Sauberkeit": v.get("clean_check_status") or "Offen",
+          "Letzter Check": v.get("last_clean_check_date") or "-",
+      })
+    st.dataframe(pd.DataFrame(summary_rows), use_container_width=True, hide_index=True)
+  else:
+    st.info("لم يتم تسجيل أي سيارة بعد. ابدئي بإضافة سيارة من القسم أدناه.")
+
+  # ----------------------------------------------------------
+  # ➕ تسجيل سيارة جديدة أو تعديل بيانات سيارة وسائق ومواعيد
+  # ----------------------------------------------------------
+  st.markdown("---")
+  st.subheader("➕ تسجيل سيارة جديدة / تحديث بيانات ومواعيد سيارة")
+
+  tab_add_v, tab_edit_v = st.tabs(["تسجيل سيارة جديدة", "تعديل سيارة ومواعيدها (الزيت، الصيانة، Pickerl)"])
+
+  with tab_add_v:
+    with st.form("fleet_add_vehicle_form", clear_on_submit=True):
+      c1, c2, c3 = st.columns(3)
+      with c1:
+        new_plate = st.text_input("رقم اللوحة / Kennzeichen (مثال: S-123AB)")
+        new_v_name = st.text_input("نوع السيارة / Fahrzeug (مثال: VW Caddy)")
+        new_driver = st.text_input("السائق المسؤول / Fahrer")
+      with c2:
+        new_cur_km = st.number_input("الكيلومتر الحالي / KM-Stand", min_value=0.0, step=10.0, value=0.0)
+        new_oil_km = st.number_input("كيلومتر غيار الزيت القادم / Nächster Ölwechsel (KM) (0 إذا غير محدد)", min_value=0.0, step=500.0, value=0.0)
+        new_oil_warn = st.number_input("تنبيه غيار الزيت قبل (كم) / Warnung vor Ölwechsel (KM)", min_value=50.0, step=50.0, value=500.0)
+      with c3:
+        new_oil_date_enabled = st.checkbox("تحديد تاريخ غيار الزيت (لتنبيه قبل بيوم)")
+        new_oil_date = st.date_input("تاريخ غيار الزيت القادم", value=tomorrow_date)
+        new_srv_date_enabled = st.checkbox("تحديد موعد صيانة قادمة")
+        new_srv_date = st.date_input("تاريخ الصيانة القادمة", value=today_date + timedelta(days=30))
+        new_pk_date_enabled = st.checkbox("تحديد موعد الـ Pickerl")
+        new_pk_date = st.date_input("تاريخ استحقاق الـ Pickerl", value=today_date + timedelta(days=180))
+
+      new_status = st.selectbox("حالة السيارة / Status", ["Aktiv", "In Verwendung", "Wartung / Werkstatt"])
+      submitted_new = st.form_submit_button("💾 حفظ السيارة")
+
+      if submitted_new:
+        p_clean = (new_plate or "").strip()
+        n_clean = (new_v_name or "").strip()
+        if not p_clean or not n_clean:
+          st.warning("يرجى إدخال رقم اللوحة ونوع السيارة.")
+        else:
+          payload = {
+              "plate_number": p_clean,
+              "vehicle_name": n_clean,
+              "driver_name": (new_driver or "").strip(),
+              "current_km": float(new_cur_km),
+              "next_oil_change_km": float(new_oil_km) if new_oil_km > 0 else None,
+              "oil_warn_km_threshold": float(new_oil_warn),
+              "next_oil_change_date": new_oil_date.isoformat() if new_oil_date_enabled else None,
+              "next_service_date": new_srv_date.isoformat() if new_srv_date_enabled else None,
+              "pickerl_due_date": new_pk_date.isoformat() if new_pk_date_enabled else None,
+              "status": new_status,
+          }
+          try:
+            ins = supabase.table("fleet_vehicles").insert(payload).execute()
+            if ins.data:
+              add_fleet_log(ins.data[0]["id"], "Fahrzeug angelegt", new_driver, new_cur_km, f"تسجيل السيارة {p_clean}")
+            st.success("✅ تم تسجيل السيارة بنجاح!")
+            st.rerun()
+          except Exception as exc:
+            st.error(f"تعذر حفظ السيارة: {exc}")
+
+  with tab_edit_v:
+    if vehicles:
+      v_options = {f"{v.get('plate_number')} - {v.get('vehicle_name')}": v for v in vehicles}
+      sel_label = st.selectbox("اختر السيارة للتعديل:", list(v_options.keys()), key="fleet_edit_select")
+      v_sel = v_options[sel_label]
+
+      with st.form("fleet_edit_vehicle_form"):
+        ec1, ec2, ec3 = st.columns(3)
+        with ec1:
+          ed_driver = st.text_input("السائق المسؤول / Fahrer", value=v_sel.get("driver_name") or "")
+          ed_status = st.selectbox(
+              "الحالة / Status",
+              ["Aktiv", "In Verwendung", "Wartung / Werkstatt"],
+              index=["Aktiv", "In Verwendung", "Wartung / Werkstatt"].index(v_sel.get("status"))
+              if v_sel.get("status") in ["Aktiv", "In Verwendung", "Wartung / Werkstatt"]
+              else 0,
+          )
+          ed_cur_km = st.number_input("الكيلومتر الحالي / KM-Stand", min_value=0.0, step=10.0, value=float(_safe_float(v_sel.get("current_km"), 0.0)))
+        with ec2:
+          ed_oil_km = st.number_input(
+              "كيلومتر غيار الزيت القادم / Nächster Ölwechsel (KM) (0 لإلغاء)",
+              min_value=0.0,
+              step=500.0,
+              value=float(_safe_float(v_sel.get("next_oil_change_km"), 0.0)),
+          )
+          ed_oil_warn = st.number_input(
+              "تنبيه غيار الزيت قبل (كم)",
+              min_value=50.0,
+              step=50.0,
+              value=float(_safe_float(v_sel.get("oil_warn_km_threshold"), 500.0) or 500.0),
+          )
+        with ec3:
+          cur_oil_dt = _safe_date(v_sel.get("next_oil_change_date"))
+          ed_oil_dt_on = st.checkbox("تفعيل تاريخ غيار الزيت (لتنبيه قبل بيوم)", value=cur_oil_dt is not None)
+          ed_oil_dt = st.date_input("تاريخ غيار الزيت", value=cur_oil_dt or tomorrow_date)
+
+          cur_srv_dt = _safe_date(v_sel.get("next_service_date"))
+          ed_srv_dt_on = st.checkbox("تفعيل تاريخ الصيانة", value=cur_srv_dt is not None)
+          ed_srv_dt = st.date_input("تاريخ الصيانة", value=cur_srv_dt or (today_date + timedelta(days=30)))
+
+          cur_pk_dt = _safe_date(v_sel.get("pickerl_due_date"))
+          ed_pk_dt_on = st.checkbox("تفعيل تاريخ الـ Pickerl", value=cur_pk_dt is not None)
+          ed_pk_dt = st.date_input("تاريخ الـ Pickerl", value=cur_pk_dt or (today_date + timedelta(days=180)))
+
+        if st.form_submit_button("💾 تحديث بيانات ومواعيد السيارة"):
+          upd_payload = {
+              "driver_name": (ed_driver or "").strip(),
+              "status": ed_status,
+              "current_km": float(ed_cur_km),
+              "next_oil_change_km": float(ed_oil_km) if ed_oil_km > 0 else None,
+              "oil_warn_km_threshold": float(ed_oil_warn),
+              "next_oil_change_date": ed_oil_dt.isoformat() if ed_oil_dt_on else None,
+              "next_service_date": ed_srv_dt.isoformat() if ed_srv_dt_on else None,
+              "pickerl_due_date": ed_pk_dt.isoformat() if ed_pk_dt_on else None,
+              "updated_at": datetime.utcnow().isoformat(),
+          }
+          try:
+            supabase.table("fleet_vehicles").update(upd_payload).eq("id", v_sel["id"]).execute()
+            add_fleet_log(v_sel["id"], "Stammdaten / Termine aktualisiert", ed_driver, ed_cur_km, "تحديث بيانات ومواعيد السيارة")
+            st.success("✅ تم تحديث بيانات السيارة ومواعيدها بنجاح!")
+            st.rerun()
+          except Exception as exc:
+            st.error(f"تعذر تحديث السيارة: {exc}")
+    else:
+      st.info("لا توجد سيارات مسجلة للتعديل.")
+
+  # ----------------------------------------------------------
+  # 🔄 استلام وتسليم + تسجيل الكيلومترات + فحص النظافة يوم الاثنين
+  # ----------------------------------------------------------
+  st.markdown("---")
+  st.subheader("🔄 استلام وتسليم، تسجيل الكيلومترات، وفحص نظافة يوم الاثنين")
+
+  if vehicles:
+    op_col1, op_col2 = st.columns(2)
+
+    with op_col1:
+      st.markdown("#### استلام / تسليم وتسجيل الكيلومتر")
+      v_opts_op = {f"{v.get('plate_number')} - {v.get('vehicle_name')}": v for v in vehicles}
+      with st.form("fleet_handover_km_form"):
+        sel_op_label = st.selectbox("السيارة:", list(v_opts_op.keys()))
+        v_op = v_opts_op[sel_op_label]
+        op_type = st.selectbox(
+            "نوع الحركة:",
+            ["Übernahme (استلام)", "Rückgabe (تسليم)", "KM-Stand (تسجيل كيلومترات فقط)"],
+        )
+        op_driver = st.text_input("اسم السائق:", value=v_op.get("driver_name") or "")
+        op_km = st.number_input(
+            "قراءة الكيلومتر الحالية (KM):",
+            min_value=0.0,
+            step=10.0,
+            value=float(_safe_float(v_op.get("current_km"), 0.0)),
+        )
+        op_note = st.text_input("ملاحظات (اختياري):")
+
+        if st.form_submit_button("✅ حفظ الحركة وتحديث الكيلومتر"):
+          new_status = v_op.get("status") or "Aktiv"
+          if op_type.startswith("Übernahme"):
+            new_status = "In Verwendung"
+          elif op_type.startswith("Rückgabe"):
+            new_status = "Aktiv"
+
+          try:
+            supabase.table("fleet_vehicles").update({
+                "driver_name": (op_driver or "").strip(),
+                "current_km": float(op_km),
+                "status": new_status,
+                "updated_at": datetime.utcnow().isoformat(),
+            }).eq("id", v_op["id"]).execute()
+
+            add_fleet_log(v_op["id"], op_type, op_driver, op_km, op_note)
+            st.success("✅ تم تسجيل الحركة وتحديث عداد الكيلومتر!")
+            st.rerun()
+          except Exception as exc:
+            st.error(f"تعذر تسجيل الحركة: {exc}")
+
+    with op_col2:
+      st.markdown("#### 🧹 فحص نظافة السيارات (كل يوم اثنين)")
+      with st.form("fleet_monday_clean_form"):
+        sel_cl_label = st.selectbox("السيارة لفحص النظافة:", list(v_opts_op.keys()), key="fleet_clean_v_sel")
+        v_cl = v_opts_op[sel_cl_label]
+        cl_date = st.date_input("تاريخ الفحص:", value=today_date)
+        cl_status = st.selectbox("نتيجة فحص النظافة:", ["OK", "Handlungsbedarf"])
+        cl_driver = st.text_input("المسؤول عن الفحص / السائق:", value=v_cl.get("driver_name") or "", key="fleet_clean_drv")
+        cl_note = st.text_input("ملاحظات النظافة (مثال: تم التنظيف الداخلي والخارجي):", key="fleet_clean_note")
+
+        if st.form_submit_button("🧹 حفظ فحص النظافة"):
+          try:
+            supabase.table("fleet_vehicles").update({
+                "last_clean_check_date": cl_date.isoformat(),
+                "clean_check_status": cl_status,
+                "updated_at": datetime.utcnow().isoformat(),
+            }).eq("id", v_cl["id"]).execute()
+
+            add_fleet_log(
+                v_cl["id"],
+                "Montags-Sauberkeitscheck",
+                cl_driver,
+                _safe_float(v_cl.get("current_km"), 0.0),
+                f"[{cl_status}] ({cl_date.isoformat()}) {cl_note}".strip(),
+            )
+            st.success("✅ تم تسجيل فحص النظافة بنجاح!")
+            st.rerun()
+          except Exception as exc:
+            st.error(f"تعذر حفظ فحص النظافة: {exc}")
+
+  # ----------------------------------------------------------
+  # 📜 سجل الحركات والفحوصات الأخير
+  # ----------------------------------------------------------
+  st.markdown("---")
+  st.subheader("📜 سجل الحركات والفحوصات الأخير (Protokoll)")
+  logs_data = load_fleet_logs(limit_rows=25)
+  if logs_data:
+    log_rows = []
+    for lg in logs_data:
+      veh_info = lg.get("fleet_vehicles") or {}
+      plate_str = veh_info.get("plate_number", "")
+      log_rows.append({
+          "Zeit": str(lg.get("created_at") or "")[:16].replace("T", " "),
+          "Kennzeichen": plate_str,
+          "Aktion": lg.get("event_type", ""),
+          "Fahrer": lg.get("driver_name", ""),
+          "KM": lg.get("km_reading") if lg.get("km_reading") is not None else "-",
+          "Notiz": lg.get("notes", ""),
+      })
+    st.dataframe(pd.DataFrame(log_rows), use_container_width=True, hide_index=True)
+  else:
+    st.info("لا توجد سجلات حركات بعد.")
