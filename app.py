@@ -636,6 +636,7 @@ if not is_arabic:
         "p11": "📊 Gesamtübersicht Mitarbeiter",
         "p12": "🚗 Fuhrparkverwaltung",
         "p13": "🏥 Abwesenheitsverwaltung",
+        "p14": "⚠️ Beschwerdeverwaltung",
         "emp_label": "Mitarbeiter wählen:",
         "month_label": "Monat auswählen:",
         "year_label": "Jahr auswählen:",
@@ -669,6 +670,7 @@ else:
         "p11": "📊 Gesamtübersicht Mitarbeiter",
         "p12": "🚗 Fuhrparkverwaltung",
         "p13": "🏥 Abwesenheitsverwaltung",
+        "p14": "⚠️ Beschwerdeverwaltung",
         "emp_label": "Mitarbeiter wählen:",
         "month_label": "Monat auswählen:",
         "year_label": "Jahr auswählen:",
@@ -703,6 +705,7 @@ page = st.sidebar.radio(
         t["p11"],
         t["p12"],
         t["p13"],
+        t["p14"],
     ],
 )
 
@@ -4328,3 +4331,169 @@ elif page == t["p13"]:
       st.write(f"• **{emp_k}** — `{info_k['type']}` ({info_k['start_date']} إلى {info_k['end_date']})")
   else:
     st.success(f"✅ جميع العمال متاحون بتاريخ {check_dist_date.isoformat()} (لا يوجد غياب مسجل).")
+
+
+
+
+
+
+
+# ==========================================================
+# ⚠️ Beschwerdeverwaltung (صفحة الشكاوى بالألمانية)
+# ==========================================================
+elif page == t["p14"]:
+  st.title("⚠️ Clean & Care GmbH - Beschwerdeverwaltung")
+  st.markdown("**Am Messezentrum 6, 5020 Salzburg**")
+
+  try:
+    places_options = load_places() if "load_places" in globals() else []
+  except Exception:
+    places_options = []
+
+  def load_complaints():
+    try:
+      res = (
+          supabase.table("complaints")
+          .select("*")
+          .order("complaint_date", desc=True)
+          .order("id", desc=True)
+          .execute()
+      )
+      return res.data if res.data else []
+    except Exception as exc:
+      st.error(f"Fehler beim Laden der Beschwerden: {exc}")
+      return []
+
+  complaints_list = load_complaints()
+
+  # ----------------------------------------------------------
+  # 1) Neue Beschwerde erfassen (تسجيل شكوى جديدة)
+  # ----------------------------------------------------------
+  st.subheader("➕ Neue Beschwerde erfassen")
+
+  with st.form("add_complaint_form", clear_on_submit=True):
+    c1, c2 = st.columns(2)
+    with c1:
+      if places_options:
+        use_custom_ort = st.checkbox("Anderen Ort manuell eingeben", value=False)
+        if use_custom_ort:
+          ort_val = st.text_input("Wo? (Ort / Objekt)")
+        else:
+          ort_val = st.selectbox("Wo? (Ort / Objekt)", options=places_options)
+      else:
+        ort_val = st.text_input("Wo? (Ort / Objekt)")
+
+      von_wem_val = st.text_input("Von wem? (Gemeldet von)")
+
+    with c2:
+      an_wen_val = st.text_input("An wen? (Zuständig / Empfänger)")
+      datum_val = st.date_input("Datum", value=date.today())
+
+    p_col1, p_col2 = st.columns(2)
+    with p_col1:
+      prioritaet_val = st.selectbox("Priorität", ["Niedrig", "Mittel", "Hoch"], index=1)
+    with p_col2:
+      status_val = st.selectbox("Status", ["Offen", "In Bearbeitung", "Erledigt"], index=0)
+
+    beschwerde_val = st.text_area("Was ist die Beschwerde? (Details)", height=110)
+    notizen_val = st.text_input("Zusätzliche Notizen (optional)")
+
+    submitted_complaint = st.form_submit_button("💾 Beschwerde speichern")
+
+    if submitted_complaint:
+      clean_desc = (beschwerde_val or "").strip()
+      clean_ort = (ort_val or "").strip()
+      clean_an_wen = (an_wen_val or "").strip()
+      clean_von_wem = (von_wem_val or "").strip()
+
+      if not clean_desc or not clean_ort or not clean_an_wen or not clean_von_wem:
+        st.warning("Bitte füllen Sie alle Pflichtfelder aus: Was, Wo, An wen und Von wem.")
+      else:
+        try:
+          supabase.table("complaints").insert({
+              "complaint_text": clean_desc,
+              "location_name": clean_ort,
+              "addressed_to": clean_an_wen,
+              "reported_by": clean_von_wem,
+              "complaint_date": datum_val.isoformat(),
+              "priority": prioritaet_val,
+              "status": status_val,
+              "notes": (notizen_val or "").strip(),
+          }).execute()
+          st.success("Beschwerde wurde erfolgreich gespeichert.")
+          st.rerun()
+        except Exception as exc:
+          st.error(f"Fehler beim Speichern der Beschwerde: {exc}")
+
+  # ----------------------------------------------------------
+  # 2) Beschwerdeübersicht & Filter (عرض وتصفية الشكاوى)
+  # ----------------------------------------------------------
+  st.markdown("---")
+  st.subheader("📋 Beschwerdeübersicht")
+
+  if complaints_list:
+    f1, f2, f3 = st.columns(3)
+    with f1:
+      filter_status = st.selectbox("Status filtern", ["Alle", "Offen", "In Bearbeitung", "Erledigt"], key="comp_filter_status")
+    with f2:
+      unique_orts = sorted({str(x.get("location_name") or "").strip() for x in complaints_list if x.get("location_name")})
+      filter_ort = st.selectbox("Ort filtern", ["Alle"] + unique_orts, key="comp_filter_ort")
+    with f3:
+      filter_prio = st.selectbox("Priorität filtern", ["Alle", "Niedrig", "Mittel", "Hoch"], key="comp_filter_prio")
+
+    filtered_complaints = []
+    for item in complaints_list:
+      if filter_status != "Alle" and item.get("status") != filter_status:
+        continue
+      if filter_ort != "Alle" and item.get("location_name") != filter_ort:
+        continue
+      if filter_prio != "Alle" and item.get("priority") != filter_prio:
+        continue
+      filtered_complaints.append(item)
+
+    if filtered_complaints:
+      table_rows = []
+      for item in filtered_complaints:
+        table_rows.append({
+            "ID": item.get("id"),
+            "Datum": item.get("complaint_date", ""),
+            "Wo (Ort)": item.get("location_name", ""),
+            "Von wem": item.get("reported_by", ""),
+            "An wen": item.get("addressed_to", ""),
+            "Beschwerde": item.get("complaint_text", ""),
+            "Priorität": item.get("priority", ""),
+            "Status": item.get("status", ""),
+            "Notizen": item.get("notes") or "",
+        })
+      st.dataframe(pd.DataFrame(table_rows), use_container_width=True, hide_index=True)
+
+      # ----------------------------------------------------------
+      # 3) Status aktualisieren (تحديث حالة الشكوى)
+      # ----------------------------------------------------------
+      st.markdown("---")
+      st.subheader("🔄 Status aktualisieren")
+
+      upd_options = {
+          f"#{r.get('id')} | {r.get('location_name')} | {r.get('reported_by')} -> {r.get('addressed_to')} ({r.get('status')})": r
+          for r in filtered_complaints
+      }
+      u_col1, u_col2, u_col3 = st.columns([2, 1, 1])
+      with u_col1:
+        sel_comp_label = st.selectbox("Beschwerde auswählen", list(upd_options.keys()), key="comp_upd_select")
+      sel_comp = upd_options[sel_comp_label]
+      with u_col2:
+        current_st = sel_comp.get("status") if sel_comp.get("status") in ["Offen", "In Bearbeitung", "Erledigt"] else "Offen"
+        new_st = st.selectbox("Neuer Status", ["Offen", "In Bearbeitung", "Erledigt"], index=["Offen", "In Bearbeitung", "Erledigt"].index(current_st), key="comp_new_status")
+      with u_col3:
+        st.markdown("<br>", unsafe_allow_html=True)
+        if st.button("Status speichern", key="comp_save_status_btn"):
+          try:
+            supabase.table("complaints").update({"status": new_st}).eq("id", sel_comp["id"]).execute()
+            st.success("Status wurde aktualisiert.")
+            st.rerun()
+          except Exception as exc:
+            st.error(f"Fehler beim Aktualisieren: {exc}")
+    else:
+      st.info("Keine Beschwerden für die ausgewählten Filter gefunden.")
+  else:
+    st.info("Noch keine Beschwerden erfasst.")
