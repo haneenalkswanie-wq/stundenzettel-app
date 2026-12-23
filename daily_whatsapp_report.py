@@ -644,10 +644,10 @@ def main() -> None:
     now_berlin = datetime.now(berlin_tz)
 
     force_send = get_env("FORCE_SEND", required=False).lower() == "true"
-    if not force_send and now_berlin.hour != 8:
+    if not force_send and now_berlin.hour != 9:
         print(
             f"الوقت الحالي في Europe/Berlin هو {now_berlin.strftime('%Y-%m-%d %H:%M')} "
-            f"(وليس 08:xx). سيتم التخطي حتى الساعة 08:00 صباحاً."
+                    " .سيتم الإرسال تلقائياً بين الساعة 09:00 و 10:00 صباحاً (09:xx)."
         )
         return
 
