@@ -3,7 +3,9 @@ name: Daily WhatsApp Report
 on:
   schedule:
     # تعمل الساعة 06:00 و07:00 UTC والسكربت يرسل فقط عندما تصبح الساعة 08:00 في Europe/Berlin
-    - cron: "0 6,7 * * *"
+    - cron: "0 8 * * *"
+    - cron: "20 8 * * *"
+    - cron: "40 8 * * *"
   workflow_dispatch:
     inputs:
       force_send:
