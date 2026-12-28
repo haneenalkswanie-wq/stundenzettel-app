@@ -4114,24 +4114,27 @@ elif page == t["p13"]:
       emp_list = []
 
   # ----------------------------------------------------------
-  # 1) تحديد حصة الإجازة الشهرية لكل عامل + عرض الرصيد المتبقي
+  # 1) تحديد حصة الإجازة السنوية لكل عامل + عرض الرصيد المتبقي
   # ----------------------------------------------------------
-  st.subheader("📅 حصة الإجازة الشهرية والرصيد المتبقي (Urlaubskontingent & Resturlaub)")
+  st.subheader("📅 حصة الإجازة السنوية والرصيد المتبقي (Jahresurlaub & Resturlaub)")
 
-  q_col1, q_col2 = st.columns(2)
-  with q_col1:
-    abs_month = st.selectbox(t.get("month_label", "Monat"), months_list_de, index=default_month_index, key="abs_month_sel")
-  with q_col2:
-    abs_year = st.selectbox(t.get("year_label", "Jahr"), years_list, index=default_year_index, key="abs_year_sel")
-
-  abs_m_num = month_map.get(abs_month, 12)
+  abs_year = st.selectbox(t.get("year_label", "Jahr"), years_list, index=default_year_index, key="abs_year_sel")
   abs_y_int = int(abs_year)
+  year_start_dt = date(abs_y_int, 1, 1)
+  year_end_dt = date(abs_y_int, 12, 31)
+
+  try:
+    all_abs_res = supabase.table("employee_absences").select("*").order("start_date", desc=True).execute()
+    all_abs_rows = all_abs_res.data or []
+  except Exception as exc:
+    st.error(f"تعذر قراءة سجلات الغياب: {exc}")
+    all_abs_rows = []
 
   try:
     quotas_res = (
         supabase.table("employee_leave_quotas")
         .select("*")
-        .eq("month", abs_month)
+        .eq("month", "Jahr")
         .eq("year", abs_y_int)
         .execute()
     )
@@ -4143,23 +4146,16 @@ elif page == t["p13"]:
   except Exception:
     quotas_map = {}
 
-  try:
-    all_abs_res = supabase.table("employee_absences").select("*").order("start_date", desc=True).execute()
-    all_abs_rows = all_abs_res.data or []
-  except Exception as exc:
-    st.error(f"تعذر قراءة سجلات الغياب: {exc}")
-    all_abs_rows = []
-
   with st.form("fleet_set_quota_form"):
     qc1, qc2, qc3 = st.columns([2, 1, 1])
     with qc1:
       q_emp = st.selectbox("العامل / Mitarbeiter:", emp_list if emp_list else [""], key="q_emp_select")
     with qc2:
       existing_q = quotas_map.get(str(q_emp).strip(), 0.0) if q_emp else 0.0
-      q_days = st.number_input("أيام الإجازة المسموحة بالشهر:", min_value=0.0, max_value=31.0, step=0.5, value=float(existing_q))
+      q_days = st.number_input("أيام العطلة السنوية المسموحة (بالسنة):", min_value=0.0, max_value=365.0, step=0.5, value=float(existing_q))
     with qc3:
       st.markdown("<br>", unsafe_allow_html=True)
-      save_q_btn = st.form_submit_button("💾 حفظ الحصة الشهرية")
+      save_q_btn = st.form_submit_button("💾 حفظ الحصة السنوية")
 
     if save_q_btn:
       if not (q_emp or "").strip():
@@ -4169,19 +4165,19 @@ elif page == t["p13"]:
           supabase.table("employee_leave_quotas").upsert(
               {
                   "employee_name": str(q_emp).strip(),
-                  "month": abs_month,
+                  "month": "Jahr",
                   "year": abs_y_int,
                   "monthly_urlaub_days": float(q_days),
                   "updated_at": datetime.utcnow().isoformat(),
               },
               on_conflict="employee_name,month,year",
           ).execute()
-          st.success("✅ تم حفظ حصة الإجازة الشهرية للعامل!")
+          st.success("✅ تم حفظ حصة الإجازة السنوية للعامل!")
           st.rerun()
         except Exception as exc:
-          st.error(f"تعذر حفظ الحصة الشهرية: {exc}")
+          st.error(f"تعذر حفظ الحصة السنوية: {exc}")
 
-  # جدول الرصيد المتبقي لكل عامل في الشهر المختار
+  # جدول الرصيد السنوي المتبقي لكل عامل في السنة المختارة
   balance_rows = []
   tracked_employees = sorted(set(emp_list) | set(quotas_map.keys()) | {
       str(r.get("employee_name")).strip() for r in all_abs_rows if r.get("employee_name")
@@ -4190,9 +4186,9 @@ elif page == t["p13"]:
   for e_name in tracked_employees:
     if not e_name:
       continue
-    quota_val = float(quotas_map.get(e_name, 0.0))
-    used_urlaub = 0.0
-    used_krank = 0.0
+    quota_year = float(quotas_map.get(e_name, 0.0))
+    used_urlaub_year = 0.0
+    used_krank_year = 0.0
 
     for r in all_abs_rows:
       if str(r.get("employee_name") or "").strip() != e_name:
@@ -4200,26 +4196,28 @@ elif page == t["p13"]:
       s_dt = _parse_iso_date(r.get("start_date"))
       e_dt = _parse_iso_date(r.get("end_date"))
       if s_dt and e_dt:
-        ov_days = _overlap_days_in_month(s_dt, e_dt, abs_y_int, abs_m_num)
-        if ov_days > 0:
+        eff_start = max(s_dt, year_start_dt)
+        eff_end = min(e_dt, year_end_dt)
+        if eff_end >= eff_start:
+          ov_days = float((eff_end - eff_start).days + 1)
           if r.get("absence_type") == "Urlaub":
-            used_urlaub += ov_days
+            used_urlaub_year += ov_days
           elif r.get("absence_type") == "Krankenstand":
-            used_krank += ov_days
+            used_krank_year += ov_days
 
-    rest_urlaub = round(quota_val - used_urlaub, 2)
+    rest_urlaub_year = round(quota_year - used_urlaub_year, 2)
     balance_rows.append({
         "Mitarbeiter": e_name,
-        "Urlaub / Monat": round(quota_val, 2),
-        "Genommen (Urlaub)": round(used_urlaub, 2),
-        "Resturlaub": rest_urlaub,
-        "Krankenstand (Tage)": round(used_krank, 2),
+        "Urlaub / Jahr": round(quota_year, 2),
+        "Genommen (Urlaub / Jahr)": round(used_urlaub_year, 2),
+        "Resturlaub (Jahr)": rest_urlaub_year,
+        "Krankenstand (Tage / Jahr)": round(used_krank_year, 2),
     })
 
   if balance_rows:
     st.dataframe(pd.DataFrame(balance_rows), use_container_width=True, hide_index=True)
   else:
-    st.info("لا توجد بيانات رصيد إجازات لهذا الشهر بعد.")
+    st.info("لا توجد بيانات رصيد إجازات لهذه السنة بعد.")
 
   # ----------------------------------------------------------
   # 2) تسجيل إجازة (Urlaub) أو مرضية (Krankenstand مع رفع PDF)
@@ -4331,7 +4329,6 @@ elif page == t["p13"]:
       st.write(f"• **{emp_k}** — `{info_k['type']}` ({info_k['start_date']} إلى {info_k['end_date']})")
   else:
     st.success(f"✅ جميع العمال متاحون بتاريخ {check_dist_date.isoformat()} (لا يوجد غياب مسجل).")
-
 
 
 
