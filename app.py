@@ -637,6 +637,7 @@ if not is_arabic:
         "p12": "🚗 Fuhrparkverwaltung",
         "p13": "🏥 Abwesenheitsverwaltung",
         "p14": "⚠️ Beschwerdeverwaltung",
+        "p15": "🗓️ Clean & Care GmbH - Tagesplan & Jahreskalender",
         "emp_label": "Mitarbeiter wählen:",
         "month_label": "Monat auswählen:",
         "year_label": "Jahr auswählen:",
@@ -671,6 +672,7 @@ else:
         "p12": "🚗 Fuhrparkverwaltung",
         "p13": "🏥 Abwesenheitsverwaltung",
         "p14": "⚠️ Beschwerdeverwaltung",
+        "p15": "🗓️ Clean & Care GmbH - Tagesplan & Jahreskalender",
         "emp_label": "Mitarbeiter wählen:",
         "month_label": "Monat auswählen:",
         "year_label": "Jahr auswählen:",
@@ -706,6 +708,7 @@ page = st.sidebar.radio(
         t["p12"],
         t["p13"],
         t["p14"],
+        t["p15"],
     ],
 )
 
@@ -4494,3 +4497,303 @@ elif page == t["p14"]:
       st.info("Keine Beschwerden für die ausgewählten Filter gefunden.")
   else:
     st.info("Noch keine Beschwerden erfasst.")
+
+
+#--------------------------------------------
+#--------------------------------------------
+#-------------------------------------------
+
+
+elif page == t["p15"]:
+  st.title("🗓️ Clean & Care GmbH - Tagesplan & Jahreskalender")
+  st.markdown("**Am Messezentrum 6, 5020 Salzburg**")
+
+  def _parse_plan_iso_date(val):
+    if not val:
+      return None
+    try:
+      return date.fromisoformat(str(val).strip()[:10])
+    except Exception:
+      return None
+
+  # جلب قائمة العمال المتاحة
+  try:
+    plan_emp_list = load_employees() if "load_employees" in globals() else []
+  except Exception:
+    plan_emp_list = []
+
+  if not plan_emp_list:
+    try:
+      r_p_emp = supabase.table("daily_hours").select("employee_name").execute()
+      plan_emp_list = sorted({
+          str(x.get("employee_name")).strip()
+          for x in (r_p_emp.data or [])
+          if x.get("employee_name")
+      })
+    except Exception:
+      plan_emp_list = []
+
+  # جلب قائمة الأماكن / المواقع المعروفة مسبقاً (إن وُجدت) مع إمكانية كتابة أي مكان جديد
+  known_locations = []
+  try:
+    r_plans_loc = supabase.table("daily_plans").select("location_name").execute()
+    known_locations.extend([
+        str(x.get("location_name")).strip()
+        for x in (r_plans_loc.data or [])
+        if x.get("location_name")
+    ])
+  except Exception:
+    pass
+
+  try:
+    r_dh_loc = supabase.table("daily_hours").select("city").execute()
+    known_locations.extend([
+        str(x.get("city")).strip()
+        for x in (r_dh_loc.data or [])
+        if x.get("city")
+    ])
+  except Exception:
+    pass
+
+  known_locations = sorted({loc for loc in known_locations if loc})
+
+  # ----------------------------------------------------------
+  # 1) اختيار اليوم (اليوم الحالي أو بعد شهر / شهرين أو أي تاريخ)
+  # ----------------------------------------------------------
+  st.subheader("📖 اختيار صفحة اليوم في الدفتر السنوي")
+
+  nav_c1, nav_c2, nav_c3 = st.columns([2, 1, 1])
+  with nav_c1:
+    selected_plan_date = st.date_input(
+        "اختر التاريخ (يمكن اختيار تاريخ بعد شهر أو شهرين):",
+        value=st.session_state.get("active_plan_date", date.today()),
+        key="plan_date_picker",
+    )
+    st.session_state["active_plan_date"] = selected_plan_date
+  with nav_c2:
+    st.markdown("<br>", unsafe_allow_html=True)
+    if st.button("📅 اليوم", key="btn_plan_today", use_container_width=True):
+      st.session_state["active_plan_date"] = date.today()
+      st.rerun()
+  with nav_c3:
+    st.markdown("<br>", unsafe_allow_html=True)
+    if st.button("+1 شهر", key="btn_plan_plus_1m", use_container_width=True):
+      cur_d = st.session_state.get("active_plan_date", date.today())
+      st.session_state["active_plan_date"] = (pd.Timestamp(cur_d) + pd.DateOffset(months=1)).date()
+      st.rerun()
+
+  st.info(
+      f"📌 التاريخ المختار: **{selected_plan_date.strftime('%A, %d.%m.%Y')}** "
+      f"(بعد {(selected_plan_date - date.today()).days} يوم من اليوم)"
+  )
+
+  # فحص الغائبين في التاريخ المختار إذا كانت الدالة معرفة في صفحة الغياب
+  absent_on_plan_day = {}
+  if "get_absent_employees_on_date" in globals():
+    try:
+      absent_on_plan_day = get_absent_employees_on_date(selected_plan_date)
+    except Exception:
+      absent_on_plan_day = {}
+
+  if absent_on_plan_day:
+    abs_names_str = "، ".join(
+        [f"{emp_n} ({info_v.get('type', '')})" for emp_n, info_v in absent_on_plan_day.items()]
+    )
+    st.warning(f"⚠️ تنبيه غياب في هذا التاريخ ({selected_plan_date.isoformat()}): {abs_names_str}")
+
+  # ----------------------------------------------------------
+  # 2) إضافة سطر توزيع جديد (المكان + العامل + الوقت)
+  # ----------------------------------------------------------
+  st.markdown("---")
+  st.subheader(f"➕ إضافة مكان وعامل ووقت ليوم {selected_plan_date.isoformat()}")
+
+  with st.form("add_daily_plan_entry_form", clear_on_submit=True):
+    f1, f2, f3 = st.columns([2, 2, 1.5])
+    with f1:
+      loc_preset = st.selectbox(
+          "اختيار مكان سابق (اختياري):",
+          [""] + known_locations,
+          key="plan_loc_preset",
+      )
+      loc_custom = st.text_input(
+          "اسم المكان / الموقع (أو اكتب مكاناً جديداً):",
+          value=loc_preset,
+          placeholder="مثال: Objekt Salzburg Mitte / Hotel ...",
+      )
+    with f2:
+      if plan_emp_list:
+        emp_choice = st.selectbox(
+            "اسم العامل / Mitarbeiter:",
+            plan_emp_list + ["✍️ كتابة اسم يدوي..."],
+            key="plan_emp_choice",
+        )
+        emp_manual = st.text_input(
+            "اسم العامل يدوياً (إذا اخترت كتابة اسم يدوي):",
+            placeholder="اكتب اسم العامل هنا",
+        )
+      else:
+        emp_choice = "✍️ كتابة اسم يدوي..."
+        emp_manual = st.text_input("اسم العامل / Mitarbeiter:", placeholder="اكتب اسم العامل هنا")
+
+    with f3:
+      time_slot_val = st.text_input(
+          "الوقت / Zeit:",
+          value="08:00 - 12:00",
+          placeholder="مثال: 08:00 - 12:00 أو 09:30",
+      )
+      notes_val = st.text_input(
+          "ملاحظات / Notiz:",
+          placeholder="مثال: فحص غرف / مفاتيح...",
+      )
+
+    submitted_plan = st.form_submit_button("💾 حفظ في البلان اليومي")
+
+    if submitted_plan:
+      final_loc = (loc_custom or loc_preset or "").strip()
+      final_emp = (
+          (emp_manual or "").strip()
+          if emp_choice == "✍️ كتابة اسم يدوي..."
+          else str(emp_choice or "").strip()
+      )
+      final_time = (time_slot_val or "").strip()
+
+      if not final_loc:
+        st.warning("يرجى إدخال اسم المكان.")
+      elif not final_emp:
+        st.warning("يرجى اختيار أو إدخال اسم العامل.")
+      elif not final_time:
+        st.warning("يرجى إدخال الوقت.")
+      else:
+        if final_emp in absent_on_plan_day:
+          st.warning(
+              f"ملاحظة: العامل **{final_emp}** مسجل كغائب ({absent_on_plan_day[final_emp].get('type')}) "
+              f"في تاريخ {selected_plan_date.isoformat()}، تم الحفظ مع إبقاء التنبيه واضحاً."
+          )
+        try:
+          supabase.table("daily_plans").insert({
+              "plan_date": selected_plan_date.isoformat(),
+              "location_name": final_loc,
+              "employee_name": final_emp,
+              "time_slot": final_time,
+              "notes": (notes_val or "").strip(),
+              "updated_at": datetime.utcnow().isoformat(),
+          }).execute()
+          st.success(f"✅ تمت إضافة ({final_loc} — {final_emp} — {final_time}) ليوم {selected_plan_date.isoformat()}.")
+          st.rerun()
+        except Exception as exc:
+          st.error(f"تعذر حفظ السطر في البلان اليومي: {exc}")
+
+  # ----------------------------------------------------------
+  # 3) عرض جدول اليوم المختار + حذف سطر إذا لزم الأمر
+  # ----------------------------------------------------------
+  st.markdown("---")
+  st.subheader(f"📋 جدول الأماكن والعمال والوقت ليوم {selected_plan_date.isoformat()}")
+
+  try:
+    day_res = (
+        supabase.table("daily_plans")
+        .select("*")
+        .eq("plan_date", selected_plan_date.isoformat())
+        .order("id", desc=False)
+        .execute()
+    )
+    day_rows = day_res.data or []
+  except Exception as exc:
+    st.error(f"تعذر قراءة خطة اليوم: {exc}")
+    day_rows = []
+
+  if day_rows:
+    day_table_data = []
+    for idx_r, row_item in enumerate(day_rows, start=1):
+      emp_lbl = str(row_item.get("employee_name") or "").strip()
+      if emp_lbl in absent_on_plan_day:
+        emp_lbl = f"{emp_lbl} ⚠️ ({absent_on_plan_day[emp_lbl].get('type')})"
+      day_table_data.append({
+          "#": idx_r,
+          "الوقت / Zeit": row_item.get("time_slot") or "",
+          "المكان / Ort": row_item.get("location_name") or "",
+          "العامل / Mitarbeiter": emp_lbl,
+          "ملاحظات / Notiz": row_item.get("notes") or "",
+          "ID": row_item.get("id"),
+      })
+
+    st.dataframe(pd.DataFrame(day_table_data), use_container_width=True, hide_index=True)
+
+    del_map = {
+        f"#{i} | {r.get('time_slot')} | {r.get('location_name')} → {r.get('employee_name')} (ID: {r.get('id')})": r.get("id")
+        for i, r in enumerate(day_rows, start=1)
+    }
+    d_col1, d_col2 = st.columns([3, 1])
+    with d_col1:
+      sel_del_label = st.selectbox("اختر سطراً لحذفه من هذا اليوم:", list(del_map.keys()), key="plan_del_sel")
+    with d_col2:
+      st.markdown("<br>", unsafe_allow_html=True)
+      if st.button("🗑️ حذف السطر", key="plan_del_btn", use_container_width=True):
+        try:
+          supabase.table("daily_plans").delete().eq("id", del_map[sel_del_label]).execute()
+          st.success("✅ تم حذف السطر بنجاح.")
+          st.rerun()
+        except Exception as exc:
+          st.error(f"تعذر حذف السطر: {exc}")
+  else:
+    st.info(f"لا توجد أماكن أو عمال مسجلون في تاريخ {selected_plan_date.isoformat()} بعد.")
+
+  # ----------------------------------------------------------
+  # 4) نظرة الدفتر السنوي للأيام المخططة (الحالية والقادمة لشهر/شهرين)
+  # ----------------------------------------------------------
+  st.markdown("---")
+  st.subheader("📚 فهرس الأيام المخططة في الدفتر السنوي (الحالية والقادمة)")
+
+  try:
+    all_plans_res = (
+        supabase.table("daily_plans")
+        .select("*")
+        .order("plan_date", desc=False)
+        .execute()
+    )
+    all_plans_rows = all_plans_res.data or []
+  except Exception as exc:
+    st.error(f"تعذر قراءة سجل الخطط: {exc}")
+    all_plans_rows = []
+
+  if all_plans_rows:
+    grouped_by_date = {}
+    for p_row in all_plans_rows:
+      p_dt_str = str(p_row.get("plan_date") or "").strip()[:10]
+      if not p_dt_str:
+        continue
+      grouped_by_date.setdefault(p_dt_str, []).append(p_row)
+
+    summary_list = []
+    for d_str, items_list in sorted(grouped_by_date.items()):
+      parsed_d = _parse_plan_iso_date(d_str)
+      days_diff = (parsed_d - date.today()).days if parsed_d else 0
+      locs_preview = "، ".join(
+          sorted({str(x.get("location_name") or "").strip() for x in items_list if x.get("location_name")})
+      )
+      summary_list.append({
+          "التاريخ / Datum": d_str,
+          "الحالة الزمنية": (
+              "اليوم" if days_diff == 0
+              else f"بعد {days_diff} يوم" if days_diff > 0
+              else f"قبل {abs(days_diff)} يوم"
+          ),
+          "عدد المهام": len(items_list),
+          "الأماكن المخططة": locs_preview,
+      })
+
+    st.dataframe(pd.DataFrame(summary_list), use_container_width=True, hide_index=True)
+
+    jump_dates = sorted(grouped_by_date.keys())
+    j_col1, j_col2 = st.columns([3, 1])
+    with j_col1:
+      jump_sel = st.selectbox("الانتقال السريع إلى يوم مخطط:", jump_dates, key="plan_jump_sel")
+    with j_col2:
+      st.markdown("<br>", unsafe_allow_html=True)
+      if st.button("📖 فتح هذا اليوم", key="plan_jump_btn", use_container_width=True):
+        parsed_jump = _parse_plan_iso_date(jump_sel)
+        if parsed_jump:
+          st.session_state["active_plan_date"] = parsed_jump
+          st.rerun()
+  else:
+    st.info("لا توجد أيام مخططة مسجلة في الدفتر السنوي حتى الآن.")
