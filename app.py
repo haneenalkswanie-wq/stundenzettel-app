@@ -4505,6 +4505,7 @@ elif page == t["p14"]:
 
 
 elif page == t["p15"]:
+elif page == t.get("p14", "Tagesplan"):
   st.title("🗓️ Clean & Care GmbH - Tagesplan & Jahreskalender")
   st.markdown("**Am Messezentrum 6, 5020 Salzburg**")
 
@@ -4524,7 +4525,7 @@ elif page == t["p15"]:
     except Exception:
       return "".join(ch if ord(ch) < 128 else "?" for ch in s)
 
-  def _build_day_plan_pdf(plan_dt: date, city_lbl: str, rows_list: list) -> bytes:
+  def _build_place_plan_pdf(plan_dt: date, city_lbl: str, ort_lbl: str, rows_list: list) -> bytes:
     try:
       from io import BytesIO
       from reportlab.lib import colors
@@ -4544,27 +4545,25 @@ elif page == t["p15"]:
       styles = getSampleStyleSheet()
       story = []
 
-      title_txt = f"Clean & Care GmbH - Tagesplan ({plan_dt.isoformat()}) | {city_lbl}"
+      title_txt = f"Clean & Care GmbH - Plan ({ort_lbl}) | {plan_dt.isoformat()} | {city_lbl}"
       story.append(Paragraph(_safe_pdf_text(title_txt), styles["Title"]))
       story.append(Spacer(1, 10))
 
-      table_data = [["#", "Zeit", "Stadt", "Ort", "Mitarbeiter", "Notiz"]]
+      table_data = [["#", "Zeit", "Ort", "Mitarbeiter", "Notiz"]]
       for idx_i, r_item in enumerate(rows_list, start=1):
         emp_val = str(r_item.get("employee_name") or "").strip() or "Offen / Nicht zugewiesen"
-        city_val = str(r_item.get("city") or city_lbl or "").strip()
-        ort_val = str(r_item.get("ort") or r_item.get("location_name") or "").strip()
+        ort_val = str(r_item.get("ort") or r_item.get("location_name") or ort_lbl or "").strip()
         time_val = str(r_item.get("time_slot") or "").strip()
         note_val = str(r_item.get("notes") or "").strip()
         table_data.append([
             str(idx_i),
             _safe_pdf_text(time_val),
-            _safe_pdf_text(city_val),
             _safe_pdf_text(ort_val),
             _safe_pdf_text(emp_val),
             _safe_pdf_text(note_val),
         ])
 
-      tbl = Table(table_data, colWidths=[35, 105, 110, 195, 175, 235], repeatRows=1)
+      tbl = Table(table_data, colWidths=[35, 115, 220, 190, 260], repeatRows=1)
       tbl.setStyle(TableStyle([
           ("BACKGROUND", (0, 0), (-1, 0), colors.HexColor("#1F4E78")),
           ("TEXTCOLOR", (0, 0), (-1, 0), colors.white),
@@ -4581,18 +4580,17 @@ elif page == t["p15"]:
       return buf.getvalue()
     except Exception:
       lines = [
-          f"Clean & Care GmbH - Tagesplan ({plan_dt.isoformat()}) | {city_lbl}",
+          f"Clean & Care GmbH - Plan ({ort_lbl}) | {plan_dt.isoformat()} | {city_lbl}",
           "Am Messezentrum 6, 5020 Salzburg",
           "-" * 75,
       ]
       for idx_i, r_item in enumerate(rows_list, start=1):
         emp_val = str(r_item.get("employee_name") or "").strip() or "Offen"
-        city_val = str(r_item.get("city") or city_lbl or "").strip()
-        ort_val = str(r_item.get("ort") or r_item.get("location_name") or "").strip()
+        ort_val = str(r_item.get("ort") or r_item.get("location_name") or ort_lbl or "").strip()
         time_val = str(r_item.get("time_slot") or "").strip()
         note_val = str(r_item.get("notes") or "").strip()
         line_str = (
-            f"{idx_i}. [{time_val}] Stadt: {city_val} | Ort: {ort_val} "
+            f"{idx_i}. [{time_val}] Ort: {ort_val} "
             f"| Mitarbeiter: {emp_val} | Notiz: {note_val}"
         )
         lines.append(_safe_pdf_text(line_str))
@@ -4745,95 +4743,12 @@ elif page == t["p15"]:
     st.warning(f"⚠️ تنبيه غياب في هذا التاريخ ({selected_plan_date.isoformat()}): {abs_names_str}")
 
   # ----------------------------------------------------------
-  # 2) إضافة مكان ووقت ضمن المدينة المختارة (العامل اختياري)
+  # 2) اختيار المكان (Ort) ليكون له بلان مستقل خاص به
   # ----------------------------------------------------------
   st.markdown("---")
-  st.subheader(f"➕ إضافة مكان ووقت في {selected_plan_city} ليوم {selected_plan_date.isoformat()}")
+  st.subheader(f"📍 اختيار المكان (Ort) لفتح بلانه المستقل في {selected_plan_city}")
 
-  with st.form("add_daily_plan_entry_form", clear_on_submit=True):
-    f1, f2, f3 = st.columns([2, 2, 1.5])
-    with f1:
-      ort_selected = st.selectbox(
-          f"اختيار المكان من Ort ({selected_plan_city}):",
-          [""] + ort_options,
-          key=f"plan_ort_select_{selected_plan_city}",
-      )
-      ort_custom = st.text_input(
-          "أو اكتب Ort جديد يدوياً:",
-          placeholder="مثال: Objekt / Hotel ...",
-      )
-    with f2:
-      emp_options = ["— بدون عامل حالياً (أحدده لاحقاً) —"] + plan_emp_list + ["✍️ كتابة اسم يدوي..."]
-      emp_choice = st.selectbox(
-          f"اسم العامل / Mitarbeiter ({selected_plan_city}):",
-          emp_options,
-          index=0,
-          key=f"plan_emp_choice_{selected_plan_city}",
-      )
-      emp_manual = st.text_input(
-          "اسم العامل يدوياً (إذا اخترت كتابة اسم يدوي):",
-          placeholder="اكتب اسم العامل هنا",
-      )
-    with f3:
-      time_slot_val = st.text_input(
-          "الوقت / Zeit:",
-          value="08:00 - 12:00",
-          placeholder="مثال: 08:00 - 12:00 أو 09:30",
-      )
-      notes_val = st.text_input(
-          "ملاحظات / Notiz:",
-          placeholder="مثال: فحص غرف / مفاتيح...",
-      )
-
-    submitted_plan = st.form_submit_button("💾 حفظ في البلان اليومي")
-
-    if submitted_plan:
-      final_ort = (ort_custom or ort_selected or "").strip()
-      if emp_choice == "— بدون عامل حالياً (أحدده لاحقاً) —":
-        final_emp = ""
-      elif emp_choice == "✍️ كتابة اسم يدوي...":
-        final_emp = (emp_manual or "").strip()
-      else:
-        final_emp = str(emp_choice or "").strip()
-
-      final_time = (time_slot_val or "").strip()
-
-      if not final_ort:
-        st.warning("يرجى اختيار Ort أو كتابة اسم المكان.")
-      elif not final_time:
-        st.warning("يرجى إدخال الوقت.")
-      else:
-        if final_emp and final_emp in absent_on_plan_day:
-          st.warning(
-              f"ملاحظة: العامل **{final_emp}** مسجل كغائب ({absent_on_plan_day[final_emp].get('type')}) "
-              f"في تاريخ {selected_plan_date.isoformat()}، تم الحفظ مع إبقاء التنبيه واضحاً."
-          )
-        try:
-          supabase.table("daily_plans").insert({
-              "plan_date": selected_plan_date.isoformat(),
-              "city": selected_plan_city,
-              "ort": final_ort,
-              "location_name": final_ort,
-              "employee_name": final_emp if final_emp else None,
-              "time_slot": final_time,
-              "notes": (notes_val or "").strip(),
-              "updated_at": datetime.utcnow().isoformat(),
-          }).execute()
-          emp_msg = final_emp if final_emp else "بدون عامل (يُحدّد لاحقاً)"
-          st.success(
-              f"✅ تمت إضافة ({selected_plan_city} — {final_ort} — {emp_msg} — {final_time}) "
-              f"ليوم {selected_plan_date.isoformat()}."
-          )
-          st.rerun()
-        except Exception as exc:
-          st.error(f"تعذر حفظ السطر في البلان اليومي: {exc}")
-
-  # ----------------------------------------------------------
-  # 3) عرض جدول اليوم + تعديل أي سطر بالكامل + حذف + تصدير PDF
-  # ----------------------------------------------------------
-  st.markdown("---")
-  st.subheader(f"📋 جدول الأماكن والعمال والوقت ليوم {selected_plan_date.isoformat()} ({selected_plan_city})")
-
+  # قراءة سطور اليوم للمدينة المختارة أولاً لإبراز الأماكن التي لديها خطة في هذا اليوم
   try:
     day_res = (
         supabase.table("daily_plans")
@@ -4847,163 +4762,233 @@ elif page == t["p15"]:
     st.error(f"تعذر قراءة خطة اليوم: {exc}")
     all_day_rows = []
 
-  day_rows = [
+  city_day_rows = [
       r for r in all_day_rows
       if not str(r.get("city") or "").strip()
       or str(r.get("city") or "").strip() == selected_plan_city
   ]
 
-  if day_rows:
-    day_table_data = []
-    for idx_r, row_item in enumerate(day_rows, start=1):
-      raw_emp = str(row_item.get("employee_name") or "").strip()
-      emp_lbl = raw_emp if raw_emp else "⏳ لم يُحدّد بعد"
-      if raw_emp and raw_emp in absent_on_plan_day:
-        emp_lbl = f"{raw_emp} ⚠️ ({absent_on_plan_day[raw_emp].get('type')})"
-      ort_lbl = str(row_item.get("ort") or row_item.get("location_name") or "").strip()
-      city_lbl = str(row_item.get("city") or selected_plan_city).strip()
-      day_table_data.append({
-          "#": idx_r,
-          "الوقت / Zeit": row_item.get("time_slot") or "",
-          "المدينة / Stadt": city_lbl,
-          "المكان / Ort": ort_lbl,
-          "العامل / Mitarbeiter": emp_lbl,
-          "ملاحظات / Notiz": row_item.get("notes") or "",
-          "ID": row_item.get("id"),
-      })
+  planned_orts_today = sorted({
+      str(r.get("ort") or r.get("location_name") or "").strip()
+      for r in city_day_rows
+      if str(r.get("ort") or r.get("location_name") or "").strip()
+  })
 
-    st.dataframe(pd.DataFrame(day_table_data), use_container_width=True, hide_index=True)
+  selectable_orts = sorted(set(ort_options) | set(planned_orts_today))
 
-    pdf_bytes = _build_day_plan_pdf(selected_plan_date, selected_plan_city, day_rows)
-    st.download_button(
-        label=f"📄 تحميل ملف PDF لجدول يوم {selected_plan_date.isoformat()} ({selected_plan_city})",
-        data=pdf_bytes,
-        file_name=f"Tagesplan_{selected_plan_city}_{selected_plan_date.isoformat()}.pdf",
-        mime="application/pdf",
-        key=f"dl_plan_pdf_{selected_plan_city}_{selected_plan_date.isoformat()}",
+  pl_c1, pl_c2 = st.columns([2, 2])
+  with pl_c1:
+    chosen_ort_from_list = st.selectbox(
+        f"اختر المكان (Ort) في {selected_plan_city}:",
+        ([""] + selectable_orts) if selectable_orts else [""],
+        key=f"active_plan_ort_sel_{selected_plan_city}",
+    )
+  with pl_c2:
+    chosen_ort_manual = st.text_input(
+        "أو اكتب اسم مكان (Ort) جديد لفتح بلان خاص به:",
+        placeholder="مثال: Objekt / Hotel ...",
+        key=f"active_plan_ort_txt_{selected_plan_city}",
     )
 
-    st.markdown("#### ✏️ تعديل بيانات سطر موجود في هذا اليوم")
-    edit_map = {
-        f"#{i} | {r.get('time_slot')} | {r.get('ort') or r.get('location_name')} | العامل: {r.get('employee_name') or 'غير محدد'} (ID: {r.get('id')})": r
-        for i, r in enumerate(day_rows, start=1)
-    }
-    sel_edit_lbl = st.selectbox(
-        "اختر السطر الذي تريد تعديله:",
-        list(edit_map.keys()),
-        key="plan_edit_row_sel",
-    )
-    target_edit_row = edit_map[sel_edit_lbl]
-    row_id_val = target_edit_row.get("id")
+  active_ort = (chosen_ort_manual or chosen_ort_from_list or "").strip()
 
-    cur_ort_val = str(target_edit_row.get("ort") or target_edit_row.get("location_name") or "").strip()
-    cur_emp_val = str(target_edit_row.get("employee_name") or "").strip()
-    cur_time_val = str(target_edit_row.get("time_slot") or "").strip()
-    cur_notes_val = str(target_edit_row.get("notes") or "").strip()
-    cur_city_val = str(target_edit_row.get("city") or selected_plan_city).strip()
+  if not active_ort:
+    st.info("اختر مكاناً من القائمة أو اكتب اسم مكان جديد لعرض وإدارة **البلان الخاص بهذا المكان فقط**.")
+    if planned_orts_today:
+      st.caption("الأماكن التي لديها بلان مسجل في هذا اليوم: " + " | ".join(planned_orts_today))
+  else:
+    # سطور البلان الخاصة بهذا المكان فقط في التاريخ والمدينة المختارين
+    place_plan_rows = [
+        r for r in city_day_rows
+        if str(r.get("ort") or r.get("location_name") or "").strip() == active_ort
+    ]
 
-    with st.form(f"edit_daily_plan_row_form_{row_id_val}"):
-      ec1, ec2, ec3 = st.columns([2, 2, 1.5])
-      with ec1:
-        edit_ort_opts = [""] + sorted(set(ort_options) | ({cur_ort_val} if cur_ort_val else set()))
-        default_ort_idx = edit_ort_opts.index(cur_ort_val) if cur_ort_val in edit_ort_opts else 0
-        edit_ort_sel = st.selectbox(
-            "تعديل Ort من القائمة:",
-            edit_ort_opts,
-            index=default_ort_idx,
-            key=f"edit_ort_sel_{row_id_val}",
+    # ----------------------------------------------------------
+    # 3) إضافة عنصر ضمن بلان هذا المكان فقط (العامل اختياري)
+    # ----------------------------------------------------------
+    st.markdown("---")
+    st.subheader(f"➕ إضافة إلى بلان المكان: {active_ort} ({selected_plan_date.isoformat()})")
+
+    with st.form(f"add_place_plan_form_{selected_plan_city}_{active_ort}"):
+      f1, f2 = st.columns([2, 1.5])
+      with f1:
+        emp_options = ["— بدون عامل حالياً (أحدده لاحقاً) —"] + plan_emp_list + ["✍️ كتابة اسم يدوي..."]
+        emp_choice = st.selectbox(
+            f"اسم العامل / Mitarbeiter ({selected_plan_city}):",
+            emp_options,
+            index=0,
+            key=f"place_emp_choice_{selected_plan_city}_{active_ort}",
         )
-        edit_ort_txt = st.text_input(
-            "أو تعديل/كتابة Ort يدوياً:",
-            value=cur_ort_val,
-            key=f"edit_ort_txt_{row_id_val}",
+        emp_manual = st.text_input(
+            "اسم العامل يدوياً (إذا اخترت كتابة اسم يدوي):",
+            placeholder="اكتب اسم العامل هنا",
         )
-      with ec2:
-        edit_emp_opts = ["— بدون عامل —"] + plan_emp_list + ["✍️ كتابة اسم يدوي..."]
-        if cur_emp_val in plan_emp_list:
-          default_emp_idx = edit_emp_opts.index(cur_emp_val)
-        elif cur_emp_val:
-          default_emp_idx = len(edit_emp_opts) - 1
+      with f2:
+        time_slot_val = st.text_input(
+            "الوقت / Zeit:",
+            value="08:00 - 12:00",
+            placeholder="مثال: 08:00 - 12:00 أو 09:30",
+        )
+        notes_val = st.text_input(
+            "ملاحظات / Notiz:",
+            placeholder="مثال: فحص غرف / مفاتيح...",
+        )
+
+      submitted_plan = st.form_submit_button(f"💾 حفظ في بلان ({active_ort})")
+
+      if submitted_plan:
+        if emp_choice == "— بدون عامل حالياً (أحدده لاحقاً) —":
+          final_emp = ""
+        elif emp_choice == "✍️ كتابة اسم يدوي...":
+          final_emp = (emp_manual or "").strip()
         else:
-          default_emp_idx = 0
+          final_emp = str(emp_choice or "").strip()
 
-        edit_emp_sel = st.selectbox(
-            "تعديل اسم العامل / Mitarbeiter:",
-            edit_emp_opts,
-            index=default_emp_idx,
-            key=f"edit_emp_sel_{row_id_val}",
-        )
-        edit_emp_txt = st.text_input(
-            "أو تعديل/كتابة اسم العامل يدوياً:",
-            value=cur_emp_val if cur_emp_val not in plan_emp_list else "",
-            key=f"edit_emp_txt_{row_id_val}",
-        )
-      with ec3:
-        edit_time_txt = st.text_input(
-            "تعديل الوقت / Zeit:",
-            value=cur_time_val,
-            key=f"edit_time_txt_{row_id_val}",
-        )
-        edit_notes_txt = st.text_input(
-            "تعديل الملاحظات / Notiz:",
-            value=cur_notes_val,
-            key=f"edit_notes_txt_{row_id_val}",
-        )
+        final_time = (time_slot_val or "").strip()
 
-      save_edit_btn = st.form_submit_button("💾 حفظ التعديلات على السطر")
-
-      if save_edit_btn:
-        new_ort_final = (edit_ort_txt or edit_ort_sel or "").strip()
-        if edit_emp_sel == "— بدون عامل —":
-          new_emp_final = None
-        elif edit_emp_sel == "✍️ كتابة اسم يدوي...":
-          new_emp_final = (edit_emp_txt or "").strip() or None
+        if not final_time:
+          st.warning("يرجى إدخال الوقت.")
         else:
-          new_emp_final = str(edit_emp_sel).strip() or None
-
-        new_time_final = (edit_time_txt or "").strip()
-
-        if not new_ort_final:
-          st.warning("اسم المكان / Ort لا يمكن أن يكون فارغاً.")
-        elif not new_time_final:
-          st.warning("الوقت / Zeit لا يمكن أن يكون فارغاً.")
-        else:
+          if final_emp and final_emp in absent_on_plan_day:
+            st.warning(
+                f"ملاحظة: العامل **{final_emp}** مسجل كغائب ({absent_on_plan_day[final_emp].get('type')}) "
+                f"في تاريخ {selected_plan_date.isoformat()}، تم الحفظ مع إبقاء التنبيه واضحاً."
+            )
           try:
-            supabase.table("daily_plans").update({
-                "city": cur_city_val,
-                "ort": new_ort_final,
-                "location_name": new_ort_final,
-                "employee_name": new_emp_final,
-                "time_slot": new_time_final,
-                "notes": (edit_notes_txt or "").strip(),
+            supabase.table("daily_plans").insert({
+                "plan_date": selected_plan_date.isoformat(),
+                "city": selected_plan_city,
+                "ort": active_ort,
+                "location_name": active_ort,
+                "employee_name": final_emp if final_emp else None,
+                "time_slot": final_time,
+                "notes": (notes_val or "").strip(),
                 "updated_at": datetime.utcnow().isoformat(),
-            }).eq("id", row_id_val).execute()
-            st.success("✅ تم حفظ التعديلات بنجاح.")
+            }).execute()
+            emp_msg = final_emp if final_emp else "بدون عامل (يُحدّد لاحقاً)"
+            st.success(f"✅ تمت الإضافة إلى بلان ({active_ort}) — {emp_msg} — {final_time}.")
             st.rerun()
           except Exception as exc:
-            st.error(f"تعذر حفظ التعديلات: {exc}")
+            st.error(f"تعذر حفظ السطر في بلان المكان: {exc}")
 
-    del_map = {
-        f"#{i} | {r.get('time_slot')} | {r.get('ort') or r.get('location_name')} → {r.get('employee_name') or 'بدون عامل'} (ID: {r.get('id')})": r.get("id")
-        for i, r in enumerate(day_rows, start=1)
-    }
-    d_col1, d_col2 = st.columns([3, 1])
-    with d_col1:
-      sel_del_label = st.selectbox("اختر سطراً لحذفه من هذا اليوم:", list(del_map.keys()), key="plan_del_sel")
-    with d_col2:
-      st.markdown("<br>", unsafe_allow_html=True)
-      if st.button("🗑️ حذف السطر", key="plan_del_btn", use_container_width=True):
-        try:
-          supabase.table("daily_plans").delete().eq("id", del_map[sel_del_label]).execute()
-          st.success("✅ تم حذف السطر بنجاح.")
-          st.rerun()
-        except Exception as exc:
-          st.error(f"تعذر حذف السطر: {exc}")
-  else:
-    st.info(f"لا توجد أماكن أو عمال مسجلون في {selected_plan_city} بتاريخ {selected_plan_date.isoformat()} بعد.")
+    # ----------------------------------------------------------
+    # 4) عرض بلان هذا المكان فقط + تعيين عامل لاحقاً + حذف + PDF
+    # ----------------------------------------------------------
+    st.markdown("---")
+    st.subheader(f"📋 بلان المكان المستقل: {active_ort} — {selected_plan_date.isoformat()}")
+
+    if place_plan_rows:
+      place_table_data = []
+      for idx_r, row_item in enumerate(place_plan_rows, start=1):
+        raw_emp = str(row_item.get("employee_name") or "").strip()
+        emp_lbl = raw_emp if raw_emp else "⏳ لم يُحدّد بعد"
+        if raw_emp and raw_emp in absent_on_plan_day:
+          emp_lbl = f"{raw_emp} ⚠️ ({absent_on_plan_day[raw_emp].get('type')})"
+        place_table_data.append({
+            "#": idx_r,
+            "الوقت / Zeit": row_item.get("time_slot") or "",
+            "المكان / Ort": active_ort,
+            "العامل / Mitarbeiter": emp_lbl,
+            "ملاحظات / Notiz": row_item.get("notes") or "",
+            "ID": row_item.get("id"),
+        })
+
+      st.dataframe(pd.DataFrame(place_table_data), use_container_width=True, hide_index=True)
+
+      pdf_bytes = _build_place_plan_pdf(selected_plan_date, selected_plan_city, active_ort, place_plan_rows)
+      st.download_button(
+          label=f"📄 تحميل ملف PDF لبلان ({active_ort}) — {selected_plan_date.isoformat()}",
+          data=pdf_bytes,
+          file_name=f"Plan_{active_ort}_{selected_plan_date.isoformat()}.pdf".replace(" ", "_"),
+          mime="application/pdf",
+          key=f"dl_place_pdf_{selected_plan_city}_{active_ort}_{selected_plan_date.isoformat()}",
+      )
+
+      # تعيين أو تغيير العامل لاحقاً لسطر ضمن بلان هذا المكان فقط
+      st.markdown("#### 👷 تعيين أو تغيير العامل لسطر في هذا المكان")
+      assign_map = {
+          f"#{i} | {r.get('time_slot')} | العامل الحالي: {r.get('employee_name') or 'غير محدد'} (ID: {r.get('id')})": r
+          for i, r in enumerate(place_plan_rows, start=1)
+      }
+      as_c1, as_c2, as_c3 = st.columns([2.5, 2, 1])
+      with as_c1:
+        sel_assign_lbl = st.selectbox(
+            "اختر السطر لتحديد أو تغيير العامل:",
+            list(assign_map.keys()),
+            key=f"place_assign_row_sel_{selected_plan_city}_{active_ort}",
+        )
+      target_row_obj = assign_map[sel_assign_lbl]
+      current_row_emp = str(target_row_obj.get("employee_name") or "").strip()
+
+      with as_c2:
+        assign_emp_opts = ["— إزالة العامل / تركه فارغاً —"] + plan_emp_list + ["✍️ كتابة اسم يدوي..."]
+        default_idx = 0
+        if current_row_emp in plan_emp_list:
+          default_idx = assign_emp_opts.index(current_row_emp)
+        elif current_row_emp:
+          default_idx = len(assign_emp_opts) - 1
+
+        sel_new_emp = st.selectbox(
+            f"اختر اسم العامل ({selected_plan_city}):",
+            assign_emp_opts,
+            index=default_idx,
+            key=f"place_assign_emp_sel_{selected_plan_city}_{active_ort}",
+        )
+        manual_new_emp = st.text_input(
+            "أو اكتب اسم العامل يدوياً:",
+            value=current_row_emp if current_row_emp not in plan_emp_list else "",
+            key=f"place_assign_emp_manual_{selected_plan_city}_{active_ort}",
+        )
+
+      with as_c3:
+        st.markdown("<br>", unsafe_allow_html=True)
+        if st.button("✔️ حفظ العامل", key=f"place_assign_save_btn_{selected_plan_city}_{active_ort}", use_container_width=True):
+          if sel_new_emp == "— إزالة العامل / تركه فارغاً —":
+            updated_emp_val = None
+          elif sel_new_emp == "✍️ كتابة اسم يدوي...":
+            updated_emp_val = (manual_new_emp or "").strip() or None
+          else:
+            updated_emp_val = str(sel_new_emp).strip() or None
+
+          try:
+            supabase.table("daily_plans").update({
+                "city": selected_plan_city,
+                "ort": active_ort,
+                "location_name": active_ort,
+                "employee_name": updated_emp_val,
+                "updated_at": datetime.utcnow().isoformat(),
+            }).eq("id", target_row_obj.get("id")).execute()
+            st.success("✅ تم تحديث اسم العامل بنجاح.")
+            st.rerun()
+          except Exception as exc:
+            st.error(f"تعذر تحديث اسم العامل: {exc}")
+
+      # حذف سطر ضمن بلان هذا المكان فقط
+      del_map = {
+          f"#{i} | {r.get('time_slot')} → {r.get('employee_name') or 'بدون عامل'} (ID: {r.get('id')})": r.get("id")
+          for i, r in enumerate(place_plan_rows, start=1)
+      }
+      d_col1, d_col2 = st.columns([3, 1])
+      with d_col1:
+        sel_del_label = st.selectbox(
+            "اختر سطراً لحذفه من بلان هذا المكان:",
+            list(del_map.keys()),
+            key=f"place_del_sel_{selected_plan_city}_{active_ort}",
+        )
+      with d_col2:
+        st.markdown("<br>", unsafe_allow_html=True)
+        if st.button("🗑️ حذف السطر", key=f"place_del_btn_{selected_plan_city}_{active_ort}", use_container_width=True):
+          try:
+            supabase.table("daily_plans").delete().eq("id", del_map[sel_del_label]).execute()
+            st.success("✅ تم حذف السطر بنجاح.")
+            st.rerun()
+          except Exception as exc:
+            st.error(f"تعذر حذف السطر: {exc}")
+    else:
+      st.info(f"لا توجد سطور مسجلة بعد في بلان المكان **{active_ort}** بتاريخ {selected_plan_date.isoformat()}.")
 
   # ----------------------------------------------------------
-  # 4) نظرة الدفتر السنوي للأيام المخططة (الحالية والقادمة لشهر/شهرين)
+  # 5) فهرس الأيام المخططة في الدفتر السنوي (الحالية والقادمة لشهر/شهرين)
   # ----------------------------------------------------------
   st.markdown("---")
   st.subheader("📚 فهرس الأيام المخططة في الدفتر السنوي (الحالية والقادمة)")
