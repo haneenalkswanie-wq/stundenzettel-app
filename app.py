@@ -4649,27 +4649,32 @@ elif page == t["p15"]:
 
   # جلب قائمة الأماكن من عمود ort (والمصادر المتاحة)
   ort_options = []
+
+  # 1) جلب الأماكن من الدوال الجاهزة في التطبيق (نفس منطق صفحة Tägliche Stunden)
   try:
-    r_ort_dh = supabase.table("daily_hours").select("ort").execute()
-    ort_options.extend([
-        str(x.get("ort")).strip()
-        for x in (r_ort_dh.data or [])
-        if x.get("ort")
-    ])
+    if "get_places_by_city" in globals() and "load_cities" in globals():
+      for c_item in load_cities() or []:
+        c_places = get_places_by_city(c_item) or []
+        ort_options.extend([str(p).strip() for p in c_places if str(p).strip()])
   except Exception:
     pass
 
   try:
-    r_ort_dp = supabase.table("daily_plans").select("ort,location_name").execute()
-    for x in (r_ort_dp.data or []):
-      val_o = x.get("ort") or x.get("location_name")
-      if val_o:
+    if "load_places" in globals():
+      all_p = load_places() or []
+      ort_options.extend([str(p).strip() for p in all_p if str(p).strip()])
+  except Exception:
+    pass
+
+  # 2) جلب أي أماكن مسجلة مسبقاً في جدول daily_plans
+  try:
+    r_ort_dp = supabase.table("daily_plans").select("*").execute()
+    for x in r_ort_dp.data or []:
+      val_o = x.get("ort") or x.get("Ort") or x.get("location_name")
+      if val_o and str(val_o).strip():
         ort_options.append(str(val_o).strip())
   except Exception:
     pass
-
-  if "ort_list" in globals() and isinstance(globals()["ort_list"], (list, tuple, set)):
-    ort_options.extend([str(x).strip() for x in globals()["ort_list"] if str(x).strip()])
 
   ort_options = sorted({o for o in ort_options if o})
 
