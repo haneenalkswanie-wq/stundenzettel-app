@@ -4505,7 +4505,6 @@ elif page == t["p14"]:
 
 
 elif page == t["p15"]:
-elif page == t.get("p14", "Tagesplan"):
   st.title("🗓️ Clean & Care GmbH - Tagesplan & Jahreskalender")
   st.markdown("**Am Messezentrum 6, 5020 Salzburg**")
 
