@@ -4517,7 +4517,6 @@ elif page == t["p15"]:
       return None
 
   def _arabic_to_latin_readable(text: str) -> str:
-    """تحويل مقروء للعربية في حال عدم وجود خط عربي داخل بيئة توليد PDF."""
     ar_map = {
         "ا": "a", "أ": "a", "إ": "i", "آ": "aa", "ب": "b", "ت": "t", "ث": "th",
         "ج": "j", "ح": "h", "خ": "kh", "د": "d", "ذ": "dh", "ر": "r", "ز": "z",
@@ -4539,7 +4538,6 @@ elif page == t["p15"]:
     return " ".join("".join(out).split())
 
   def _prepare_pdf_text(txt: str, use_arabic_font: bool = False):
-    """تجهيز النص للـ PDF بحيث يخرج راكزاً سواء بالخط العربي أو البديل المقروء."""
     s = str(txt or "").strip()
     if not s:
       return ""
@@ -4574,7 +4572,69 @@ elif page == t["p15"]:
         return fp
     return None
 
+  def _group_rows_for_display(rows_list: list) -> list:
+    """
+    إذا كان للعامل أكثر من مكان في نفس اليوم والمدينة، نجمع أماكنه وأوقاته وملاحظاته مع بعض بسطر واحد.
+    الأسطر التي بدون عامل أو لعامل بمكان واحد تبقى كما هي.
+    """
+    grouped_result = []
+    emp_first_index = {}
+
+    for r_item in rows_list:
+      raw_emp = str(r_item.get("employee_name") or "").strip()
+      ort_val = str(r_item.get("ort") or r_item.get("location_name") or "").strip()
+      time_val = str(r_item.get("time_slot") or "").strip()
+      note_val = str(r_item.get("notes") or "").strip()
+
+      if not raw_emp:
+        grouped_result.append({
+            "employee_name": "",
+            "ort_combined": ort_val,
+            "time_combined": time_val,
+            "notes_combined": note_val,
+            "places_count": 1,
+        })
+        continue
+
+      if raw_emp not in emp_first_index:
+        emp_first_index[raw_emp] = len(grouped_result)
+        grouped_result.append({
+            "employee_name": raw_emp,
+            "ort_list": [ort_val] if ort_val else [],
+            "time_list": [f"{ort_val}: {time_val}" if (ort_val and time_val) else time_val] if time_val else [],
+            "notes_list": [f"{ort_val}: {note_val}" if (ort_val and note_val) else note_val] if note_val else [],
+            "places_count": 1,
+        })
+      else:
+        g_idx = emp_first_index[raw_emp]
+        g_obj = grouped_result[g_idx]
+        g_obj["places_count"] += 1
+        if ort_val:
+          g_obj["ort_list"].append(ort_val)
+        if time_val:
+          g_obj["time_list"].append(f"{ort_val}: {time_val}" if ort_val else time_val)
+        if note_val:
+          g_obj["notes_list"].append(f"{ort_val}: {note_val}" if ort_val else note_val)
+
+    final_rows = []
+    for item in grouped_result:
+      if not item.get("employee_name"):
+        final_rows.append(item)
+      else:
+        ort_list = item.get("ort_list", [])
+        time_list = item.get("time_list", [])
+        notes_list = item.get("notes_list", [])
+        final_rows.append({
+            "employee_name": item["employee_name"],
+            "ort_combined": "  +  ".join(ort_list),
+            "time_combined": "  |  ".join(time_list),
+            "notes_combined": "  |  ".join(notes_list),
+            "places_count": item["places_count"],
+        })
+    return final_rows
+
   def _build_city_plan_pdf(plan_dt: date, city_lbl: str, rows_list: list) -> bytes:
+    display_rows = _group_rows_for_display(rows_list)
     try:
       from io import BytesIO
       from reportlab.lib import colors
@@ -4624,28 +4684,30 @@ elif page == t["p15"]:
 
       header_row = [
           Paragraph(_prepare_pdf_text("#", use_ar_font), normal_style),
-          Paragraph(_prepare_pdf_text("Zeit", use_ar_font), normal_style),
-          Paragraph(_prepare_pdf_text("Ort", use_ar_font), normal_style),
           Paragraph(_prepare_pdf_text("Mitarbeiter", use_ar_font), normal_style),
+          Paragraph(_prepare_pdf_text("Ort (Zusammen)", use_ar_font), normal_style),
+          Paragraph(_prepare_pdf_text("Zeit", use_ar_font), normal_style),
           Paragraph(_prepare_pdf_text("Notiz", use_ar_font), normal_style),
       ]
       table_data = [header_row]
 
-      for idx_i, r_item in enumerate(rows_list, start=1):
-        emp_val = str(r_item.get("employee_name") or "").strip() or "Offen / Nicht zugewiesen"
-        ort_val = str(r_item.get("ort") or r_item.get("location_name") or "").strip()
-        time_val = str(r_item.get("time_slot") or "").strip()
-        note_val = str(r_item.get("notes") or "").strip()
+      for idx_i, d_item in enumerate(display_rows, start=1):
+        emp_val = d_item.get("employee_name") or "Offen / Nicht zugewiesen"
+        if d_item.get("places_count", 1) > 1:
+          emp_val = f"{emp_val} ({d_item['places_count']} Orte)"
+        ort_val = d_item.get("ort_combined") or ""
+        time_val = d_item.get("time_combined") or ""
+        note_val = d_item.get("notes_combined") or ""
 
         table_data.append([
             Paragraph(_prepare_pdf_text(str(idx_i), use_ar_font), normal_style),
-            Paragraph(_prepare_pdf_text(time_val, use_ar_font), normal_style),
-            Paragraph(_prepare_pdf_text(ort_val, use_ar_font), normal_style),
             Paragraph(_prepare_pdf_text(emp_val, use_ar_font), normal_style),
+            Paragraph(_prepare_pdf_text(ort_val, use_ar_font), normal_style),
+            Paragraph(_prepare_pdf_text(time_val, use_ar_font), normal_style),
             Paragraph(_prepare_pdf_text(note_val, use_ar_font), normal_style),
         ])
 
-      tbl = Table(table_data, colWidths=[35, 115, 200, 175, 295], repeatRows=1)
+      tbl = Table(table_data, colWidths=[35, 165, 235, 165, 220], repeatRows=1)
       tbl.setStyle(TableStyle([
           ("BACKGROUND", (0, 0), (-1, 0), colors.HexColor("#1F4E78")),
           ("TEXTCOLOR", (0, 0), (-1, 0), colors.white),
@@ -4666,14 +4728,16 @@ elif page == t["p15"]:
           "Am Messezentrum 6, 5020 Salzburg",
           "-" * 75,
       ]
-      for idx_i, r_item in enumerate(rows_list, start=1):
-        emp_val = str(r_item.get("employee_name") or "").strip() or "Offen"
-        ort_val = str(r_item.get("ort") or r_item.get("location_name") or "").strip()
-        time_val = str(r_item.get("time_slot") or "").strip()
-        note_val = str(r_item.get("notes") or "").strip()
+      for idx_i, d_item in enumerate(display_rows, start=1):
+        emp_val = d_item.get("employee_name") or "Offen"
+        if d_item.get("places_count", 1) > 1:
+          emp_val = f"{emp_val} ({d_item['places_count']} Orte)"
+        ort_val = d_item.get("ort_combined") or ""
+        time_val = d_item.get("time_combined") or ""
+        note_val = d_item.get("notes_combined") or ""
         line_str = (
-            f"{idx_i}. [{time_val}] Ort: {ort_val} "
-            f"| Mitarbeiter: {emp_val} | Notiz: {note_val}"
+            f"{idx_i}. Mitarbeiter: {emp_val} | Ort: {ort_val} "
+            f"| Zeit: {time_val} | Notiz: {note_val}"
         )
         lines.append(_prepare_pdf_text(line_str, False))
 
@@ -4772,7 +4836,7 @@ elif page == t["p15"]:
       fallback_emps = []
     plan_emp_list = sorted({str(e).strip() for e in fallback_emps if str(e).strip()})
 
-  # جلب أماكن المدينة المختارة فقط (مع إضافة الأماكن المسجلة سابقاً لنفس المدينة في daily_plans)
+  # جلب أماكن المدينة المختارة فقط
   city_ort_raw = []
   try:
     if "get_places_by_city" in globals():
@@ -4908,7 +4972,7 @@ elif page == t["p15"]:
           st.error(f"تعذر حفظ السطر في بلان المدينة: {exc}")
 
   # ----------------------------------------------------------
-  # 3) عرض بلان المدينة المختارة فقط + تجميع أماكن العامل المتكرر + تعيين عامل + حذف + PDF
+  # 3) عرض بلان المدينة المختارة فقط + تجميع أماكن العامل المتكرر + إضافة/تعديل ملاحظات بعد الحفظ + تعيين عامل + حذف + PDF
   # ----------------------------------------------------------
   st.markdown("---")
   st.subheader(f"📋 بلان مدينة {selected_plan_city} المستقل — {selected_plan_date.isoformat()}")
@@ -4928,42 +4992,28 @@ elif page == t["p15"]:
     city_plan_rows = []
 
   if city_plan_rows:
-    # تجميع الأماكن والأوقات لكل عامل يظهر في أكثر من مكان خلال اليوم
-    emp_places_tracker = {}
-    for r_item in city_plan_rows:
-      emp_n = str(r_item.get("employee_name") or "").strip()
-      if not emp_n:
-        continue
-      ort_n = str(r_item.get("ort") or r_item.get("location_name") or "").strip()
-      tm_n = str(r_item.get("time_slot") or "").strip()
-      place_label = f"{ort_n} ({tm_n})" if tm_n else ort_n
-      emp_places_tracker.setdefault(emp_n, []).append(place_label)
-
-    multi_place_emps = {
-        e_k: p_list for e_k, p_list in emp_places_tracker.items() if len(p_list) > 1
-    }
-
-    if multi_place_emps:
-      st.warning("🔔 **تنبيه تعدد الأماكن للعامل (للتنبه والتنسيق):**")
-      for e_k, p_list in multi_place_emps.items():
-        st.write(f"• **{e_k}** موجود في **{len(p_list)}** أماكن: **{'  +  '.join(p_list)}**")
+    grouped_display_rows = _group_rows_for_display(city_plan_rows)
 
     city_table_data = []
-    for idx_r, row_item in enumerate(city_plan_rows, start=1):
-      raw_emp = str(row_item.get("employee_name") or "").strip()
-      emp_lbl = raw_emp if raw_emp else "⏳ لم يُحدّد بعد"
-      if raw_emp and raw_emp in absent_on_plan_day:
-        emp_lbl = f"{raw_emp} ⚠️ ({absent_on_plan_day[raw_emp].get('type')})"
-      if raw_emp and raw_emp in multi_place_emps:
-        emp_lbl = f"{emp_lbl} 📌 ({len(multi_place_emps[raw_emp])} أماكن)"
-      ort_lbl = str(row_item.get("ort") or row_item.get("location_name") or "").strip()
+    for idx_r, d_item in enumerate(grouped_display_rows, start=1):
+      raw_emp = str(d_item.get("employee_name") or "").strip()
+      p_cnt = d_item.get("places_count", 1)
+
+      if not raw_emp:
+        emp_lbl = "⏳ لم يُحدّد بعد"
+      else:
+        emp_lbl = raw_emp
+        if raw_emp in absent_on_plan_day:
+          emp_lbl = f"{emp_lbl} ⚠️ ({absent_on_plan_day[raw_emp].get('type')})"
+        if p_cnt > 1:
+          emp_lbl = f"{emp_lbl} 📌 ({p_cnt} أماكن مع بعض)"
+
       city_table_data.append({
           "#": idx_r,
-          "الوقت / Zeit": row_item.get("time_slot") or "",
-          "المكان / Ort": ort_lbl,
           "العامل / Mitarbeiter": emp_lbl,
-          "ملاحظات / Notiz": row_item.get("notes") or "",
-          "ID": row_item.get("id"),
+          "الأماكن / Ort": d_item.get("ort_combined") or "",
+          "الوقت / Zeit": d_item.get("time_combined") or "",
+          "ملاحظات / Notiz": d_item.get("notes_combined") or "",
       })
 
     st.dataframe(pd.DataFrame(city_table_data), use_container_width=True, hide_index=True)
@@ -4976,6 +5026,42 @@ elif page == t["p15"]:
         mime="application/pdf",
         key=f"dl_city_pdf_{selected_plan_city}_{selected_plan_date.isoformat()}",
     )
+
+    # إضافة أو تعديل الملاحظات لأي سطر محفوظ بعد الحفظ
+    st.markdown(f"#### 📝 إضافة أو تعديل ملاحظة لسطر محفوظ في بلان ({selected_plan_city})")
+    note_row_map = {
+        f"#{i} | {r.get('time_slot')} | {r.get('ort') or r.get('location_name')} | العامل: {r.get('employee_name') or 'بدون عامل'} | الملاحظة الحالية: {r.get('notes') or 'لا يوجد'} (ID: {r.get('id')})": r
+        for i, r in enumerate(city_plan_rows, start=1)
+    }
+    nt_c1, nt_c2, nt_c3 = st.columns([2.2, 2.3, 1])
+    with nt_c1:
+      sel_note_lbl = st.selectbox(
+          "اختر السطر لإضافة أو تعديل ملاحظته:",
+          list(note_row_map.keys()),
+          key=f"city_note_row_sel_{selected_plan_city}",
+      )
+    target_note_row = note_row_map[sel_note_lbl]
+    current_note_val = str(target_note_row.get("notes") or "").strip()
+
+    with nt_c2:
+      updated_note_input = st.text_input(
+          "نص الملاحظة (بالعربي):",
+          value=current_note_val,
+          placeholder="اكتب ملاحظتكِ هنا بعد الحفظ...",
+          key=f"city_note_txt_{selected_plan_city}_{target_note_row.get('id')}",
+      )
+    with nt_c3:
+      st.markdown("<br>", unsafe_allow_html=True)
+      if st.button("💾 حفظ الملاحظة", key=f"city_note_save_btn_{selected_plan_city}_{target_note_row.get('id')}", use_container_width=True):
+        try:
+          supabase.table("daily_plans").update({
+              "notes": (updated_note_input or "").strip(),
+              "updated_at": datetime.utcnow().isoformat(),
+          }).eq("id", target_note_row.get("id")).execute()
+          st.success("✅ تم حفظ الملاحظة بنجاح.")
+          st.rerun()
+        except Exception as exc:
+          st.error(f"تعذر حفظ الملاحظة: {exc}")
 
     # تعيين أو تغيير اسم العامل لسطر في بلان هذه المدينة فقط
     st.markdown(f"#### 👷 تعيين أو تعديل اسم العامل لسطر في بلان ({selected_plan_city})")
