@@ -1855,3 +1855,1989 @@ elif page == t["p9"]:
               st.info("Für dieses Objekt wurden noch keine Materialien eingetragen.")
       except Exception as e:
           st.error(f"Fehler beim Laden der Objektdaten: {e}")
+#---------------------------------------------------
+#kleidung
+#---------------------------------------------------
+
+elif page == t["p10"]:
+  from datetime import date
+
+  st.title("👕 Clean & Care GmbH - Arbeitskleidung")
+  st.markdown("**Am Messezentrum 6, 5020 Salzburg**")
+
+  shoe_and_cloth_sizes = [
+      "",
+      "XS", "S", "M", "L", "XL", "XXL", "XXXL", "4XL",
+      "40", "41", "42", "43", "44", "45"
+  ]
+
+  # تحميل بيانات المخزون مرة واحدة في session_state
+  if "cloth_inv_cache" not in st.session_state:
+    try:
+      res_cloth = supabase.table("clothing_inventory").select("*").order("id").execute()
+      st.session_state["cloth_inv_cache"] = res_cloth.data if res_cloth.data else []
+    except Exception as e:
+      st.error(f"Fehler beim Laden des Kleiderlagers: {e}")
+      st.session_state["cloth_inv_cache"] = []
+
+  clothing_data = st.session_state["cloth_inv_cache"]
+
+  # =========================================================
+  # 1. جدول مخزون الملابس الرئيسي (XS-4XL ومقاسات الأحذية 40-45)
+  # =========================================================
+  st.subheader("1. Kleiderlager (Bestand nach Größe)")
+
+  max_display_rows = max(25, len(clothing_data) + 5)
+  cloth_rows = []
+  for i in range(max_display_rows):
+    if i < len(clothing_data):
+      item = clothing_data[i]
+      cloth_rows.append({
+          "Nr.": i + 1,
+          "Kleidungsstück": str(item.get("item_name") or "").strip(),
+          "Größe": str(item.get("size") or "").strip(),
+          "Gesamtbestand": int(item.get("gesamtbestand") or 0),
+          "Aktueller Bestand": int(item.get("aktueller_bestand") or 0),
+      })
+    else:
+      cloth_rows.append({
+          "Nr.": i + 1,
+          "Kleidungsstück": "",
+          "Größe": "",
+          "Gesamtbestand": 0,
+          "Aktueller Bestand": 0,
+      })
+
+  cloth_df = pd.DataFrame(cloth_rows)
+
+  edited_cloth_df = st.data_editor(
+      cloth_df,
+      num_rows="fixed",
+      use_container_width=True,
+      disabled=["Nr.", "Aktueller Bestand"],
+      key="clothing_inventory_table",
+      column_config={
+          "Größe": st.column_config.SelectboxColumn(
+              "Größe", options=shoe_and_cloth_sizes
+          )
+      }
+  )
+
+  if st.button("💾 Kleiderlager speichern", key="save_clothing_btn"):
+    try:
+      dist_cloth_map = {}
+      if "all_emp_cloth_cache" in st.session_state:
+        emp_cloth_rows = st.session_state["all_emp_cloth_cache"]
+      else:
+        res_all_emp_cloth = supabase.table("employee_clothing").select("item_name, size, menge").execute()
+        emp_cloth_rows = res_all_emp_cloth.data if res_all_emp_cloth.data else []
+
+      for d in emp_cloth_rows:
+        k = (str(d.get("item_name") or "").strip(), str(d.get("size") or "").strip())
+        dist_cloth_map[k] = dist_cloth_map.get(k, 0) + int(d.get("menge") or 0)
+
+      seen_items = set()
+      to_insert = []
+
+      for _, row in edited_cloth_df.iterrows():
+        c_name = str(row["Kleidungsstück"]).strip()
+        c_size = str(row["Größe"]).strip()
+        if c_name and c_name.lower() != "nan" and (c_name, c_size) not in seen_items:
+          seen_items.add((c_name, c_size))
+          ges_val = int(row["Gesamtbestand"]) if pd.notna(row["Gesamtbestand"]) else 0
+          already_given = dist_cloth_map.get((c_name, c_size), 0)
+          akt_val = max(0, ges_val - already_given)
+
+          to_insert.append({
+              "item_name": c_name,
+              "size": c_size,
+              "gesamtbestand": ges_val,
+              "aktueller_bestand": akt_val
+          })
+
+      supabase.table("clothing_inventory").delete().neq("id", 0).execute()
+      if to_insert:
+        res_inserted = supabase.table("clothing_inventory").insert(to_insert).execute()
+        st.session_state["cloth_inv_cache"] = res_inserted.data if res_inserted.data else to_insert
+      else:
+        st.session_state["cloth_inv_cache"] = []
+
+      st.success("Kleiderlager erfolgreich gespeichert!")
+      st.rerun()
+    except Exception as e:
+      st.error(f"Fehler beim Speichern: {e}")
+
+  st.markdown("---")
+
+  # =========================================================
+  # 2. تسليم الملابس والأحذية للعمال حسب المدينة والعامل
+  # =========================================================
+  st.subheader("2. Kleidung an Mitarbeiter ausgeben")
+
+  if "all_emp_cloth_cache" not in st.session_state:
+    try:
+      res_all_ec = supabase.table("employee_clothing").select("*").order("id", desc=True).execute()
+      st.session_state["all_emp_cloth_cache"] = res_all_ec.data if res_all_ec.data else []
+    except Exception as e:
+      st.error(f"Fehler beim Laden der Mitarbeiterkleidung: {e}")
+      st.session_state["all_emp_cloth_cache"] = []
+
+  cities_list = [""] + load_cities()
+  selected_city_cloth = st.selectbox("Stadt auswählen:", cities_list, key="cloth_city_select")
+
+  if selected_city_cloth:
+    city_emps = get_employees_by_city(selected_city_cloth)
+    if not city_emps:
+      city_emps = load_employees()
+
+    selected_emp_cloth = st.selectbox("Mitarbeiter auswählen:", [""] + city_emps, key="cloth_emp_select")
+
+    if selected_emp_cloth:
+      clean_emp = selected_emp_cloth.strip()
+
+      cloth_options = [""]
+      cloth_lookup = {}
+      for item in st.session_state.get("cloth_inv_cache", []):
+        c_name = str(item.get("item_name") or "").strip()
+        c_size = str(item.get("size") or "").strip()
+        c_qty = int(item.get("aktueller_bestand") or 0)
+        if c_name:
+          label = f"{c_name} | Größe: {c_size} (Verfügbar: {c_qty})"
+          cloth_options.append(label)
+          cloth_lookup[label] = item
+
+      st.markdown(f"**Kleidung an `{clean_emp}` ({selected_city_cloth}) ausgeben:**")
+      c1, c2, c3, c4 = st.columns([2.5, 1, 1.2, 1.3])
+      with c1:
+        chosen_cloth_label = st.selectbox("Kleidungsstück & Größe:", cloth_options, key="cloth_item_select")
+      with c2:
+        cloth_qty = st.number_input("Menge:", min_value=1, value=1, step=1, key="cloth_qty_input")
+      with c3:
+        issue_date = st.date_input("Datum:", value=date.today(), key="cloth_date_input")
+      with c4:
+        st.write("")
+        st.write("")
+        if st.button("➕ Hinzufügen & abziehen", key="give_cloth_btn"):
+          if chosen_cloth_label and chosen_cloth_label in cloth_lookup:
+            try:
+              db_item = cloth_lookup[chosen_cloth_label]
+              current_stock = int(db_item.get("aktueller_bestand") or 0)
+
+              if current_stock >= cloth_qty:
+                new_stock = current_stock - int(cloth_qty)
+                supabase.table("clothing_inventory").update({"aktueller_bestand": new_stock}).eq("id", db_item["id"]).execute()
+
+                new_rec = {
+                    "employee_name": clean_emp,
+                    "city": selected_city_cloth,
+                    "item_name": db_item["item_name"],
+                    "size": db_item["size"],
+                    "menge": int(cloth_qty),
+                    "ausgabedatum": issue_date.strftime("%d.%m.%Y")
+                }
+                supabase.table("employee_clothing").insert(new_rec).execute()
+
+                for cached_item in st.session_state.get("cloth_inv_cache", []):
+                  if cached_item.get("id") == db_item.get("id"):
+                    cached_item["aktueller_bestand"] = new_stock
+                    break
+
+                st.session_state["all_emp_cloth_cache"].insert(0, new_rec)
+                st.success(f"{cloth_qty}x {db_item['item_name']} ({db_item['size']}) an {clean_emp} ausgegeben!")
+                st.rerun()
+              else:
+                st.error(f"Nicht genug Bestand! Verfügbar: {current_stock}")
+            except Exception as e:
+              st.error(f"Fehler bei der Ausgabe: {e}")
+
+      st.markdown(f"**Bereits erhaltene Kleidung von `{clean_emp}`:**")
+      emp_items = [
+          r for r in st.session_state.get("all_emp_cloth_cache", [])
+          if str(r.get("employee_name") or "").strip() == clean_emp
+      ]
+      if emp_items:
+        emp_c_df = pd.DataFrame(emp_items)[["item_name", "size", "menge", "ausgabedatum"]]
+        emp_c_df.columns = ["Kleidungsstück", "Größe", "Menge", "Datum"]
+        st.dataframe(emp_c_df, use_container_width=True, hide_index=True)
+      else:
+        st.info("Dieser Mitarbeiter hat noch keine Arbeitskleidung erhalten.")
+
+
+
+#----------------------------------------------------------
+#----------------------------------------------------------
+#----------------------------------------------------------
+
+elif page == t["p11"]:
+  import calendar
+  from datetime import date
+
+  st.title(t["p11"])
+  st.markdown("**Am Messezentrum 6, 5020 Salzburg**")
+
+  cities_list = load_cities()
+  col_c, col_m, col_y = st.columns(3)
+  with col_c:
+    sel_city = st.selectbox(t["city_label"], cities_list, key="p11_city_select")
+  with col_m:
+    sel_month = st.selectbox(t["month_label"], months_list_de, index=default_month_index, key="p11_month_select")
+  with col_y:
+    sel_year = st.selectbox(t["year_label"], years_list, index=default_year_index, key="p11_year_select")
+
+  city_emps = get_employees_by_city(sel_city)
+  sel_emp = (
+      st.selectbox(t["emp_label"], city_emps, key="p11_emp_select")
+      if city_emps
+      else st.warning("Keine Mitarbeiter in dieser Stadt")
+  )
+
+  if city_emps and sel_emp:
+    clean_emp = str(sel_emp).strip()
+    year_int = int(sel_year)
+    month_idx = months_list_de.index(sel_month) + 1 if sel_month in months_list_de else 1
+    days_cnt = calendar.monthrange(year_int, month_idx)[1]
+    weekday_short_de = ["Mo", "Di", "Mi", "Do", "Fr", "Sa", "So"]
+
+    st.subheader(f"{clean_emp} ({sel_month} {year_int})")
+
+    def _calc_net_hrs(start_s, end_s, pause_s=""):
+      s1 = str(start_s or "").strip()
+      s2 = str(end_s or "").strip()
+      if not s1 or not s2 or s1.lower() in ("nan", "none", "") or s2.lower() in ("nan", "none", ""):
+        return 0.0
+      for fmt in ("%H:%M", "%H.%M", "%H"):
+        try:
+          t_start = datetime.strptime(s1.replace(".", ":"), fmt)
+          t_end = datetime.strptime(s2.replace(".", ":"), fmt)
+          if t_end < t_start:
+            t_end += timedelta(days=1)
+          gross = (t_end - t_start).total_seconds() / 3600.0
+          if gross > 0:
+            p_val = 0.0
+            p_txt = str(pause_s or "").strip()
+            if p_txt and p_txt.lower() not in ("nan", "none", ""):
+              try:
+                p_val = float(p_txt.replace(",", "."))
+              except Exception:
+                p_val = 0.0
+            return round(max(0.0, gross - p_val), 2)
+          break
+        except Exception:
+          continue
+      return 0.0
+
+    def _extract_train_day_night_hrs(df_obj):
+      t_day = 0.0
+      t_night = 0.0
+      if df_obj is None or df_obj.empty:
+        return 0.0, 0.0, 0.0
+
+      for _, r_t in df_obj.iterrows():
+        for idx_d in (1, 2, 3):
+          d_val = _calc_net_hrs(r_t.get(f"Von {idx_d}", ""), r_t.get(f"Bis {idx_d}", ""), "")
+          if d_val > 0:
+            t_day += d_val
+
+        for idx_n in (4, 5):
+          n_val = _calc_net_hrs(r_t.get(f"Von {idx_n}", ""), r_t.get(f"Bis {idx_n}", ""), "")
+          if n_val > 0:
+            t_night += n_val
+
+      t_day = round(t_day, 2)
+      t_night = round(t_night, 2)
+      t_total = round(t_day + t_night, 2)
+      return t_day, t_night, t_total
+
+    dh_df = pd.DataFrame()
+    try:
+      res_dh = (
+          supabase.table("daily_hours")
+          .select("content")
+          .eq("emp", clean_emp)
+          .eq("month", sel_month)
+          .eq("year", year_int)
+          .limit(1)
+          .execute()
+      )
+      if res_dh.data and res_dh.data[0].get("content"):
+        raw_dh = res_dh.data[0]["content"]
+        parsed_dh = json.loads(raw_dh) if isinstance(raw_dh, str) else raw_dh
+        dh_df = pd.DataFrame(parsed_dh)
+    except Exception:
+      dh_df = pd.DataFrame()
+
+    tr_df = pd.DataFrame()
+    try:
+      res_tr = (
+          supabase.table("trains_data")
+          .select("content")
+          .eq("emp", clean_emp)
+          .eq("month", sel_month)
+          .eq("year", year_int)
+          .limit(1)
+          .execute()
+      )
+      if res_tr.data and res_tr.data[0].get("content"):
+        raw_tr = res_tr.data[0]["content"]
+        parsed_tr = json.loads(raw_tr) if isinstance(raw_tr, str) else raw_tr
+        tr_df = pd.DataFrame(parsed_tr)
+    except Exception:
+      tr_df = pd.DataFrame()
+
+    day_entries = {d: [] for d in range(1, days_cnt + 1)}
+    all_worked_labels = []
+    seen_labels = set()
+
+    if not dh_df.empty:
+      for _, r in dh_df.iterrows():
+        try:
+          d_num = int(float(str(r.get("Datum", "")).strip()))
+        except Exception:
+          continue
+        if 1 <= d_num <= days_cnt:
+          for i in range(1, 5):
+            hrs_v = _calc_net_hrs(r.get(f"Beginn {i}", ""), r.get(f"Ende {i}", ""), r.get(f"Pause {i}", ""))
+            if hrs_v <= 0:
+              hrs_v = float(pd.to_numeric(r.get(f"Hrs{i}", r.get(f"Hrs {i}", 0.0)), errors="coerce") or 0.0)
+            if hrs_v > 0:
+              raw_loc = str(r.get(f"Ort {i}", "") or "").strip()
+              loc_name = raw_loc if raw_loc and raw_loc.lower() not in ("nan", "none") else ""
+              day_entries[d_num].append((loc_name, round(hrs_v, 2)))
+              if loc_name and loc_name not in seen_labels:
+                seen_labels.add(loc_name)
+                all_worked_labels.append(loc_name)
+
+    if not tr_df.empty:
+      for _, r in tr_df.iterrows():
+        try:
+          d_num = int(float(str(r.get("Datum", "")).strip()))
+        except Exception:
+          continue
+        if 1 <= d_num <= days_cnt:
+          day_train_day_hrs = 0.0
+          day_train_night_hrs = 0.0
+
+          for i in (1, 2, 3):
+            day_train_day_hrs += _calc_net_hrs(r.get(f"Von {i}", ""), r.get(f"Bis {i}", ""), "")
+
+          for i in (4, 5):
+            day_train_night_hrs += _calc_net_hrs(r.get(f"Von {i}", ""), r.get(f"Bis {i}", ""), "")
+
+          if day_train_day_hrs > 0:
+            d_hrs_rounded = round(day_train_day_hrs, 2)
+            day_entries[d_num].append(("Zug 1", d_hrs_rounded))
+            if "Zug 1" not in seen_labels:
+              seen_labels.add("Zug 1")
+              all_worked_labels.append("Zug 1")
+
+          if day_train_night_hrs > 0:
+            n_hrs_rounded = round(day_train_night_hrs, 2)
+            day_entries[d_num].append(("Zug 2", n_hrs_rounded))
+            if "Zug 2" not in seen_labels:
+              seen_labels.add("Zug 2")
+              all_worked_labels.append("Zug 2")
+
+    max_slots = max((len(v) for v in day_entries.values()), default=0)
+
+    table_rows = []
+    grand_total_hrs = 0.0
+
+    for d in range(1, days_cnt + 1):
+      entries_today = day_entries[d]
+      day_net_total = round(sum(h for _, h in entries_today), 2)
+
+      if day_net_total <= 0:
+        continue
+
+      dt_obj = date(year_int, month_idx, d)
+      wd_name = weekday_short_de[dt_obj.weekday()]
+      if dt_obj.weekday() == 6:
+        wd_name = "So (WE)"
+      elif dt_obj.weekday() == 5:
+        wd_name = "Sa (WE)"
+
+      row_dict = {
+          "Datum": str(d),
+          "Wochentag": wd_name,
+      }
+
+      for slot_idx in range(1, max_slots + 1):
+        if slot_idx <= len(entries_today):
+          lbl_name, hrs_val = entries_today[slot_idx - 1]
+          row_dict[f"Ort {slot_idx}"] = lbl_name
+          row_dict[f"Hrs {slot_idx}"] = round(hrs_val, 2)
+        else:
+          row_dict[f"Ort {slot_idx}"] = ""
+          row_dict[f"Hrs {slot_idx}"] = None
+
+      grand_total_hrs += day_net_total
+      row_dict["Gesamt"] = day_net_total
+      table_rows.append(row_dict)
+
+    grand_total_hrs = round(grand_total_hrs, 2)
+
+    if max_slots > 0 and table_rows:
+      combo_df = pd.DataFrame(table_rows)
+
+      place_select_options = [""] + sorted(set(load_places() + all_worked_labels + ["Zug 1", "Zug 2"]))
+      col_cfg = {}
+      disabled_cols = ["Datum", "Wochentag", "Gesamt"]
+      for slot_idx in range(1, max_slots + 1):
+        col_cfg[f"Ort {slot_idx}"] = st.column_config.SelectboxColumn(
+            f"Ort {slot_idx}",
+            options=place_select_options,
+        )
+        col_cfg[f"Hrs {slot_idx}"] = st.column_config.NumberColumn(
+            f"Hrs {slot_idx}",
+            format="%.2f",
+        )
+      col_cfg["Gesamt"] = st.column_config.NumberColumn("Gesamt", format="%.2f")
+
+      edited_combo_df = st.data_editor(
+          combo_df,
+          num_rows="fixed",
+          use_container_width=True,
+          disabled=disabled_cols,
+          column_config=col_cfg,
+          key=f"p11_combo_editor_{clean_emp}_{sel_month}_{year_int}",
+      )
+
+      recalc_total = 0.0
+      for idx_r, r_val in edited_combo_df.iterrows():
+        s_day = 0.0
+        for slot_idx in range(1, max_slots + 1):
+          h_cell = pd.to_numeric(r_val.get(f"Hrs {slot_idx}"), errors="coerce")
+          if pd.notna(h_cell) and float(h_cell) > 0:
+            s_day += float(h_cell)
+        s_day = round(s_day, 2)
+        edited_combo_df.at[idx_r, "Gesamt"] = s_day if s_day > 0 else None
+        recalc_total += s_day
+
+      recalc_total = round(recalc_total, 2)
+      pdf_export_df = edited_combo_df
+      final_sum_val = recalc_total
+    else:
+      pdf_export_df = pd.DataFrame(columns=["Datum", "Wochentag", "Gesamt"])
+      final_sum_val = 0.0
+      st.info("Keine Stunden für diesen Mitarbeiter in diesem Monat gefunden.")
+
+    _, selected_emp_night_hrs, selected_emp_train_total = _extract_train_day_night_hrs(tr_df)
+    emp_only_night_sum = round(selected_emp_night_hrs, 2) if selected_emp_train_total > 0 else 0.0
+
+    st.markdown("---")
+    c_pdf, c_night, c_sum = st.columns([2, 1, 1])
+    with c_pdf:
+      pdf_bytes = generate_dynamic_combo_pdf(clean_emp, sel_city, sel_month, year_int, pdf_export_df, final_sum_val)
+      st.download_button(
+          label=t["pdf_btn"],
+          data=pdf_bytes,
+          file_name=f"Kombi_{clean_emp}_{sel_month}_{year_int}.pdf",
+          mime="application/pdf",
+          key="p11_pdf_btn",
+      )
+    with c_night:
+      st.metric("Nachtstunden (Zug 2):", f"{emp_only_night_sum:.2f} St.")
+    with c_sum:
+      st.metric(t["sum_label"], f"{final_sum_val:.2f} St.")
+
+
+
+# ==========================================================
+# 🚗 Fuhrparkverwaltung (إدارة أسطول السيارات)
+# ==========================================================
+elif page == t["p12"]:
+  from datetime import date
+
+  st.title("🚗 Clean & Care GmbH - Fuhrparkverwaltung")
+  st.markdown("**Am Messezentrum 6, 5020 Salzburg**")
+
+  today_date = date.today()
+  tomorrow_date = today_date + timedelta(days=1)
+  is_monday_today = (today_date.weekday() == 0)
+
+  def _safe_float(val, default=None):
+    if val is None or str(val).strip() == "" or str(val).lower() in ("none", "nan"):
+      return default
+    try:
+      return float(str(val).replace(",", ".").strip())
+    except Exception:
+      return default
+
+  def _safe_date(val):
+    if not val or str(val).strip() == "" or str(val).lower() in ("none", "nan"):
+      return None
+    try:
+      return date.fromisoformat(str(val).strip()[:10])
+    except Exception:
+      return None
+
+  def load_fleet_vehicles():
+    try:
+      res = supabase.table("fleet_vehicles").select("*").order("plate_number").execute()
+      return res.data if res.data else []
+    except Exception as exc:
+      st.error(f"تعذر قراءة جدول السيارات (fleet_vehicles): {exc}")
+      return []
+
+  def load_fleet_logs(limit_rows: int = 30):
+    try:
+      res = (
+          supabase.table("fleet_logs")
+          .select("*, fleet_vehicles(plate_number, vehicle_name)")
+          .order("created_at", desc=True)
+          .limit(limit_rows)
+          .execute()
+      )
+      return res.data if res.data else []
+    except Exception:
+      return []
+
+  def add_fleet_log(vehicle_id: int, event_type: str, driver: str, km_val, note_text: str):
+    payload = {
+        "vehicle_id": int(vehicle_id),
+        "event_type": event_type,
+        "driver_name": (driver or "").strip(),
+        "km_reading": float(km_val) if km_val is not None else None,
+        "notes": (note_text or "").strip(),
+    }
+    supabase.table("fleet_logs").insert(payload).execute()
+
+  vehicles = load_fleet_vehicles()
+
+  # ----------------------------------------------------------
+  # 🔔 لوحة التنبيهات الفورية للمواعيد وفحص الاثنين
+  # ----------------------------------------------------------
+  st.subheader("🔔 التنبيهات الفورية للمواعيد (Termine & Hinweise)")
+
+  if is_monday_today:
+    st.info("🧹 اليوم هو **الاثنين**: موعد فحص نظافة السيارات اليومي (**Montags-Sauberkeitscheck**).")
+
+  alerts_found = False
+  for v in vehicles:
+    plate = v.get("plate_number", "")
+    v_name = v.get("vehicle_name", "")
+    label_v = f"{v_name} ({plate})" if v_name else plate
+
+    cur_km = _safe_float(v.get("current_km"), 0.0)
+    oil_km = _safe_float(v.get("next_oil_change_km"), None)
+    oil_warn_km = _safe_float(v.get("oil_warn_km_threshold"), 500.0) or 500.0
+    oil_dt = _safe_date(v.get("next_oil_change_date"))
+    srv_dt = _safe_date(v.get("next_service_date"))
+    pk_dt = _safe_date(v.get("pickerl_due_date"))
+    last_clean = _safe_date(v.get("last_clean_check_date"))
+    clean_stat = (v.get("clean_check_status") or "Offen").strip()
+
+    # تنبيه غيار الزيت قبل بيوم (بالتاريخ أو بقرب الكيلومتر)
+    if oil_dt == tomorrow_date:
+      alerts_found = True
+      st.warning(f"🛢️ تنبيه غيار زيت: غداً ({tomorrow_date.isoformat()}) موعد غيار الزيت للسيارة **{label_v}**.")
+    elif oil_dt is not None and oil_dt < today_date:
+      alerts_found = True
+      st.error(f"🛢️ متأخر غيار الزيت: موعد غيار الزيت للسيارة **{label_v}** كان بتاريخ {oil_dt.isoformat()}.")
+
+    if oil_km is not None:
+      km_left = oil_km - cur_km
+      if km_left <= 0:
+        alerts_found = True
+        st.error(f"🛢️ حان وقت غيار الزيت بالكيلومتر للسيارة **{label_v}** (الحالي: {cur_km:.0f} كم / المستهدف: {oil_km:.0f} كم).")
+      elif km_left <= oil_warn_km:
+        alerts_found = True
+        st.warning(f"🛢️ اقتراب موعد غيار الزيت للسيارة **{label_v}**: متبقي **{km_left:.0f} كم** فقط (المستهدف: {oil_km:.0f} كم).")
+
+    # تنبيه الـ Pickerl والصيانة خلال 14 يوماً أو متأخر
+    if pk_dt is not None:
+      days_to_pk = (pk_dt - today_date).days
+      if days_to_pk < 0:
+        alerts_found = True
+        st.error(f"📄 انتهى أو تأخر موعد الـ **Pickerl** للسيارة **{label_v}** ({pk_dt.isoformat()}).")
+      elif days_to_pk <= 14:
+        alerts_found = True
+        st.warning(f"📄 اقتراب موعد الـ **Pickerl** للسيارة **{label_v}** خلال {days_to_pk} يوم ({pk_dt.isoformat()}).")
+
+    if srv_dt is not None:
+      days_to_srv = (srv_dt - today_date).days
+      if days_to_srv < 0:
+        alerts_found = True
+        st.error(f"🔧 تأخر موعد الصيانة للسيارة **{label_v}** ({srv_dt.isoformat()}).")
+      elif days_to_srv <= 7:
+        alerts_found = True
+        st.warning(f"🔧 اقتراب موعد الصيانة للسيارة **{label_v}** خلال {days_to_srv} يوم ({srv_dt.isoformat()}).")
+
+    if is_monday_today and (last_clean != today_date or clean_stat != "OK"):
+      alerts_found = True
+      st.warning(f"🧹 فحص نظافة يوم الاثنين مطلوب للسيارة **{label_v}** (الحالة الحالية: {clean_stat}).")
+
+  if not alerts_found and not is_monday_today:
+    st.success("✅ لا توجد تنبيهات عاجلة اليوم لجميع السيارات.")
+
+  # ----------------------------------------------------------
+  # 📋 جدول ملخص السيارات
+  # ----------------------------------------------------------
+  st.markdown("---")
+  st.subheader("📋 نظرة عامة على الأسطول (Fahrzeugübersicht)")
+
+  if vehicles:
+    summary_rows = []
+    for v in vehicles:
+      cur_km = _safe_float(v.get("current_km"), 0.0)
+      oil_km = _safe_float(v.get("next_oil_change_km"), None)
+      rest_oil_km = round(oil_km - cur_km, 1) if oil_km is not None else None
+      summary_rows.append({
+          "Kennzeichen": v.get("plate_number", ""),
+          "Fahrzeug": v.get("vehicle_name", ""),
+          "Fahrer": v.get("driver_name", ""),
+          "Status": v.get("status", ""),
+          "KM-Stand": cur_km,
+          "Ölwechsel (KM)": oil_km if oil_km is not None else "-",
+          "Rest bis Öl (KM)": rest_oil_km if rest_oil_km is not None else "-",
+          "Öl-Datum": v.get("next_oil_change_date") or "-",
+          "Service": v.get("next_service_date") or "-",
+          "Pickerl": v.get("pickerl_due_date") or "-",
+          "Mo-Sauberkeit": v.get("clean_check_status") or "Offen",
+          "Letzter Check": v.get("last_clean_check_date") or "-",
+      })
+    st.dataframe(pd.DataFrame(summary_rows), use_container_width=True, hide_index=True)
+  else:
+    st.info("لم يتم تسجيل أي سيارة بعد. ابدئي بإضافة سيارة من القسم أدناه.")
+
+  # ----------------------------------------------------------
+  # ➕ تسجيل سيارة جديدة أو تعديل بيانات سيارة وسائق ومواعيد
+  # ----------------------------------------------------------
+  st.markdown("---")
+  st.subheader("➕ تسجيل سيارة جديدة / تحديث بيانات ومواعيد سيارة")
+
+  tab_add_v, tab_edit_v = st.tabs(["تسجيل سيارة جديدة", "تعديل سيارة ومواعيدها (الزيت، الصيانة، Pickerl)"])
+
+  with tab_add_v:
+    with st.form("fleet_add_vehicle_form", clear_on_submit=True):
+      c1, c2, c3 = st.columns(3)
+      with c1:
+        new_plate = st.text_input("رقم اللوحة / Kennzeichen (مثال: S-123AB)")
+        new_v_name = st.text_input("نوع السيارة / Fahrzeug (مثال: VW Caddy)")
+        new_driver = st.text_input("السائق المسؤول / Fahrer")
+      with c2:
+        new_cur_km = st.number_input("الكيلومتر الحالي / KM-Stand", min_value=0.0, step=10.0, value=0.0)
+        new_oil_km = st.number_input("كيلومتر غيار الزيت القادم / Nächster Ölwechsel (KM) (0 إذا غير محدد)", min_value=0.0, step=500.0, value=0.0)
+        new_oil_warn = st.number_input("تنبيه غيار الزيت قبل (كم) / Warnung vor Ölwechsel (KM)", min_value=50.0, step=50.0, value=500.0)
+      with c3:
+        new_oil_date_enabled = st.checkbox("تحديد تاريخ غيار الزيت (لتنبيه قبل بيوم)")
+        new_oil_date = st.date_input("تاريخ غيار الزيت القادم", value=tomorrow_date)
+        new_srv_date_enabled = st.checkbox("تحديد موعد صيانة قادمة")
+        new_srv_date = st.date_input("تاريخ الصيانة القادمة", value=today_date + timedelta(days=30))
+        new_pk_date_enabled = st.checkbox("تحديد موعد الـ Pickerl")
+        new_pk_date = st.date_input("تاريخ استحقاق الـ Pickerl", value=today_date + timedelta(days=180))
+
+      new_status = st.selectbox("حالة السيارة / Status", ["Aktiv", "In Verwendung", "Wartung / Werkstatt"])
+      submitted_new = st.form_submit_button("💾 حفظ السيارة")
+
+      if submitted_new:
+        p_clean = (new_plate or "").strip()
+        n_clean = (new_v_name or "").strip()
+        if not p_clean or not n_clean:
+          st.warning("يرجى إدخال رقم اللوحة ونوع السيارة.")
+        else:
+          payload = {
+              "plate_number": p_clean,
+              "vehicle_name": n_clean,
+              "driver_name": (new_driver or "").strip(),
+              "current_km": float(new_cur_km),
+              "next_oil_change_km": float(new_oil_km) if new_oil_km > 0 else None,
+              "oil_warn_km_threshold": float(new_oil_warn),
+              "next_oil_change_date": new_oil_date.isoformat() if new_oil_date_enabled else None,
+              "next_service_date": new_srv_date.isoformat() if new_srv_date_enabled else None,
+              "pickerl_due_date": new_pk_date.isoformat() if new_pk_date_enabled else None,
+              "status": new_status,
+          }
+          try:
+            ins = supabase.table("fleet_vehicles").insert(payload).execute()
+            if ins.data:
+              add_fleet_log(ins.data[0]["id"], "Fahrzeug angelegt", new_driver, new_cur_km, f"تسجيل السيارة {p_clean}")
+            st.success("✅ تم تسجيل السيارة بنجاح!")
+            st.rerun()
+          except Exception as exc:
+            st.error(f"تعذر حفظ السيارة: {exc}")
+
+  with tab_edit_v:
+    if vehicles:
+      v_options = {f"{v.get('plate_number')} - {v.get('vehicle_name')}": v for v in vehicles}
+      sel_label = st.selectbox("اختر السيارة للتعديل:", list(v_options.keys()), key="fleet_edit_select")
+      v_sel = v_options[sel_label]
+
+      with st.form("fleet_edit_vehicle_form"):
+        ec1, ec2, ec3 = st.columns(3)
+        with ec1:
+          ed_driver = st.text_input("السائق المسؤول / Fahrer", value=v_sel.get("driver_name") or "")
+          ed_status = st.selectbox(
+              "الحالة / Status",
+              ["Aktiv", "In Verwendung", "Wartung / Werkstatt"],
+              index=["Aktiv", "In Verwendung", "Wartung / Werkstatt"].index(v_sel.get("status"))
+              if v_sel.get("status") in ["Aktiv", "In Verwendung", "Wartung / Werkstatt"]
+              else 0,
+          )
+          ed_cur_km = st.number_input("الكيلومتر الحالي / KM-Stand", min_value=0.0, step=10.0, value=float(_safe_float(v_sel.get("current_km"), 0.0)))
+        with ec2:
+          ed_oil_km = st.number_input(
+              "كيلومتر غيار الزيت القادم / Nächster Ölwechsel (KM) (0 لإلغاء)",
+              min_value=0.0,
+              step=500.0,
+              value=float(_safe_float(v_sel.get("next_oil_change_km"), 0.0)),
+          )
+          ed_oil_warn = st.number_input(
+              "تنبيه غيار الزيت قبل (كم)",
+              min_value=50.0,
+              step=50.0,
+              value=float(_safe_float(v_sel.get("oil_warn_km_threshold"), 500.0) or 500.0),
+          )
+        with ec3:
+          cur_oil_dt = _safe_date(v_sel.get("next_oil_change_date"))
+          ed_oil_dt_on = st.checkbox("تفعيل تاريخ غيار الزيت (لتنبيه قبل بيوم)", value=cur_oil_dt is not None)
+          ed_oil_dt = st.date_input("تاريخ غيار الزيت", value=cur_oil_dt or tomorrow_date)
+
+          cur_srv_dt = _safe_date(v_sel.get("next_service_date"))
+          ed_srv_dt_on = st.checkbox("تفعيل تاريخ الصيانة", value=cur_srv_dt is not None)
+          ed_srv_dt = st.date_input("تاريخ الصيانة", value=cur_srv_dt or (today_date + timedelta(days=30)))
+
+          cur_pk_dt = _safe_date(v_sel.get("pickerl_due_date"))
+          ed_pk_dt_on = st.checkbox("تفعيل تاريخ الـ Pickerl", value=cur_pk_dt is not None)
+          ed_pk_dt = st.date_input("تاريخ الـ Pickerl", value=cur_pk_dt or (today_date + timedelta(days=180)))
+
+        if st.form_submit_button("💾 تحديث بيانات ومواعيد السيارة"):
+          upd_payload = {
+              "driver_name": (ed_driver or "").strip(),
+              "status": ed_status,
+              "current_km": float(ed_cur_km),
+              "next_oil_change_km": float(ed_oil_km) if ed_oil_km > 0 else None,
+              "oil_warn_km_threshold": float(ed_oil_warn),
+              "next_oil_change_date": ed_oil_dt.isoformat() if ed_oil_dt_on else None,
+              "next_service_date": ed_srv_dt.isoformat() if ed_srv_dt_on else None,
+              "pickerl_due_date": ed_pk_dt.isoformat() if ed_pk_dt_on else None,
+              "updated_at": datetime.utcnow().isoformat(),
+          }
+          try:
+            supabase.table("fleet_vehicles").update(upd_payload).eq("id", v_sel["id"]).execute()
+            add_fleet_log(v_sel["id"], "Stammdaten / Termine aktualisiert", ed_driver, ed_cur_km, "تحديث بيانات ومواعيد السيارة")
+            st.success("✅ تم تحديث بيانات السيارة ومواعيدها بنجاح!")
+            st.rerun()
+          except Exception as exc:
+            st.error(f"تعذر تحديث السيارة: {exc}")
+    else:
+      st.info("لا توجد سيارات مسجلة للتعديل.")
+
+  # ----------------------------------------------------------
+  # 🔄 استلام وتسليم + تسجيل الكيلومترات + فحص النظافة يوم الاثنين
+  # ----------------------------------------------------------
+  st.markdown("---")
+  st.subheader("🔄 استلام وتسليم، تسجيل الكيلومترات، وفحص نظافة يوم الاثنين")
+
+  if vehicles:
+    op_col1, op_col2 = st.columns(2)
+
+    with op_col1:
+      st.markdown("#### استلام / تسليم وتسجيل الكيلومتر")
+      v_opts_op = {f"{v.get('plate_number')} - {v.get('vehicle_name')}": v for v in vehicles}
+      with st.form("fleet_handover_km_form"):
+        sel_op_label = st.selectbox("السيارة:", list(v_opts_op.keys()))
+        v_op = v_opts_op[sel_op_label]
+        op_type = st.selectbox(
+            "نوع الحركة:",
+            ["Übernahme (استلام)", "Rückgabe (تسليم)", "KM-Stand (تسجيل كيلومترات فقط)"],
+        )
+        op_driver = st.text_input("اسم السائق:", value=v_op.get("driver_name") or "")
+        op_km = st.number_input(
+            "قراءة الكيلومتر الحالية (KM):",
+            min_value=0.0,
+            step=10.0,
+            value=float(_safe_float(v_op.get("current_km"), 0.0)),
+        )
+        op_note = st.text_input("ملاحظات (اختياري):")
+
+        if st.form_submit_button("✅ حفظ الحركة وتحديث الكيلومتر"):
+          new_status = v_op.get("status") or "Aktiv"
+          if op_type.startswith("Übernahme"):
+            new_status = "In Verwendung"
+          elif op_type.startswith("Rückgabe"):
+            new_status = "Aktiv"
+
+          try:
+            supabase.table("fleet_vehicles").update({
+                "driver_name": (op_driver or "").strip(),
+                "current_km": float(op_km),
+                "status": new_status,
+                "updated_at": datetime.utcnow().isoformat(),
+            }).eq("id", v_op["id"]).execute()
+
+            add_fleet_log(v_op["id"], op_type, op_driver, op_km, op_note)
+            st.success("✅ تم تسجيل الحركة وتحديث عداد الكيلومتر!")
+            st.rerun()
+          except Exception as exc:
+            st.error(f"تعذر تسجيل الحركة: {exc}")
+
+    with op_col2:
+      st.markdown("#### 🧹 فحص نظافة السيارات (كل يوم اثنين)")
+      with st.form("fleet_monday_clean_form"):
+        sel_cl_label = st.selectbox("السيارة لفحص النظافة:", list(v_opts_op.keys()), key="fleet_clean_v_sel")
+        v_cl = v_opts_op[sel_cl_label]
+        cl_date = st.date_input("تاريخ الفحص:", value=today_date)
+        cl_status = st.selectbox("نتيجة فحص النظافة:", ["OK", "Handlungsbedarf"])
+        cl_driver = st.text_input("المسؤول عن الفحص / السائق:", value=v_cl.get("driver_name") or "", key="fleet_clean_drv")
+        cl_note = st.text_input("ملاحظات النظافة (مثال: تم التنظيف الداخلي والخارجي):", key="fleet_clean_note")
+
+        if st.form_submit_button("🧹 حفظ فحص النظافة"):
+          try:
+            supabase.table("fleet_vehicles").update({
+                "last_clean_check_date": cl_date.isoformat(),
+                "clean_check_status": cl_status,
+                "updated_at": datetime.utcnow().isoformat(),
+            }).eq("id", v_cl["id"]).execute()
+
+            add_fleet_log(
+                v_cl["id"],
+                "Montags-Sauberkeitscheck",
+                cl_driver,
+                _safe_float(v_cl.get("current_km"), 0.0),
+                f"[{cl_status}] ({cl_date.isoformat()}) {cl_note}".strip(),
+            )
+            st.success("✅ تم تسجيل فحص النظافة بنجاح!")
+            st.rerun()
+          except Exception as exc:
+            st.error(f"تعذر حفظ فحص النظافة: {exc}")
+
+  # ----------------------------------------------------------
+  # 📜 سجل الحركات والفحوصات الأخير
+  # ----------------------------------------------------------
+  st.markdown("---")
+  st.subheader("📜 سجل الحركات والفحوصات الأخير (Protokoll)")
+  logs_data = load_fleet_logs(limit_rows=25)
+  if logs_data:
+    log_rows = []
+    for lg in logs_data:
+      veh_info = lg.get("fleet_vehicles") or {}
+      plate_str = veh_info.get("plate_number", "")
+      log_rows.append({
+          "Zeit": str(lg.get("created_at") or "")[:16].replace("T", " "),
+          "Kennzeichen": plate_str,
+          "Aktion": lg.get("event_type", ""),
+          "Fahrer": lg.get("driver_name", ""),
+          "KM": lg.get("km_reading") if lg.get("km_reading") is not None else "-",
+          "Notiz": lg.get("notes", ""),
+      })
+    st.dataframe(pd.DataFrame(log_rows), use_container_width=True, hide_index=True)
+  else:
+    st.info("لا توجد سجلات حركات بعد.")
+
+
+
+
+
+# ==========================================================
+# 🏥 Abwesenheitsverwaltung (الإجازات والمرضيات)
+# ==========================================================
+elif page == t["p13"]:
+  st.title("🏥 Clean & Care GmbH - Abwesenheitsverwaltung")
+  st.markdown("**Am Messezentrum 6, 5020 Salzburg**")
+
+  month_map = {
+      "Januar": 1, "Februar": 2, "März": 3, "April": 4, "Mai": 5, "Juni": 6,
+      "Juli": 7, "August": 8, "September": 9, "Oktober": 10, "November": 11, "Dezember": 12
+  }
+
+  def _parse_iso_date(val):
+    if not val:
+      return None
+    try:
+      return date.fromisoformat(str(val).strip()[:10])
+    except Exception:
+      return None
+
+  def _overlap_days_in_month(d_start: date, d_end: date, y_num: int, m_num: int) -> float:
+    m_start = date(y_num, m_num, 1)
+    m_end = pd.Period(f"{y_num}-{m_num}").end_time.date()
+    eff_start = max(d_start, m_start)
+    eff_end = min(d_end, m_end)
+    if eff_end < eff_start:
+      return 0.0
+    return float((eff_end - eff_start).days + 1)
+
+  # دالة مساعدة لربط الغياب ببرنامج توزيع العمال:
+  # ترجع قاموساً {اسم_العامل: {"type": "Urlaub"|"Krankenstand", "start_date": ..., "end_date": ..., "notes": ...}}
+  def get_absent_employees_on_date(target_dt: date) -> dict:
+    absent_map = {}
+    try:
+      res = supabase.table("employee_absences").select("*").execute()
+      for rec in (res.data or []):
+        s_dt = _parse_iso_date(rec.get("start_date"))
+        e_dt = _parse_iso_date(rec.get("end_date"))
+        if s_dt and e_dt and s_dt <= target_dt <= e_dt:
+          emp_n = str(rec.get("employee_name") or "").strip()
+          if emp_n:
+            absent_map[emp_n] = {
+                "type": rec.get("absence_type", ""),
+                "start_date": rec.get("start_date"),
+                "end_date": rec.get("end_date"),
+                "notes": rec.get("notes") or "",
+            }
+    except Exception:
+      pass
+    return absent_map
+
+  # جلب قائمة العمال المتاحة في التطبيق
+  try:
+    emp_list = load_employees() if "load_employees" in globals() else []
+  except Exception:
+    emp_list = []
+
+  if not emp_list:
+    try:
+      r_emp = supabase.table("daily_hours").select("employee_name").execute()
+      emp_list = sorted({str(x.get("employee_name")).strip() for x in (r_emp.data or []) if x.get("employee_name")})
+    except Exception:
+      emp_list = []
+
+  # ----------------------------------------------------------
+  # 1) تحديد حصة الإجازة السنوية لكل عامل + عرض الرصيد المتبقي
+  # ----------------------------------------------------------
+  st.subheader("📅 حصة الإجازة السنوية والرصيد المتبقي (Jahresurlaub & Resturlaub)")
+
+  abs_year = st.selectbox(t.get("year_label", "Jahr"), years_list, index=default_year_index, key="abs_year_sel")
+  abs_y_int = int(abs_year)
+  year_start_dt = date(abs_y_int, 1, 1)
+  year_end_dt = date(abs_y_int, 12, 31)
+
+  try:
+    all_abs_res = supabase.table("employee_absences").select("*").order("start_date", desc=True).execute()
+    all_abs_rows = all_abs_res.data or []
+  except Exception as exc:
+    st.error(f"تعذر قراءة سجلات الغياب: {exc}")
+    all_abs_rows = []
+
+  try:
+    quotas_res = (
+        supabase.table("employee_leave_quotas")
+        .select("*")
+        .eq("month", "Jahr")
+        .eq("year", abs_y_int)
+        .execute()
+    )
+    quotas_map = {
+        str(r.get("employee_name")).strip(): float(r.get("monthly_urlaub_days") or 0.0)
+        for r in (quotas_res.data or [])
+        if r.get("employee_name")
+    }
+  except Exception:
+    quotas_map = {}
+
+  with st.form("fleet_set_quota_form"):
+    qc1, qc2, qc3 = st.columns([2, 1, 1])
+    with qc1:
+      q_emp = st.selectbox("العامل / Mitarbeiter:", emp_list if emp_list else [""], key="q_emp_select")
+    with qc2:
+      existing_q = quotas_map.get(str(q_emp).strip(), 0.0) if q_emp else 0.0
+      q_days = st.number_input("أيام العطلة السنوية المسموحة (بالسنة):", min_value=0.0, max_value=365.0, step=0.5, value=float(existing_q))
+    with qc3:
+      st.markdown("<br>", unsafe_allow_html=True)
+      save_q_btn = st.form_submit_button("💾 حفظ الحصة السنوية")
+
+    if save_q_btn:
+      if not (q_emp or "").strip():
+        st.warning("يرجى اختيار العامل.")
+      else:
+        try:
+          supabase.table("employee_leave_quotas").upsert(
+              {
+                  "employee_name": str(q_emp).strip(),
+                  "month": "Jahr",
+                  "year": abs_y_int,
+                  "monthly_urlaub_days": float(q_days),
+                  "updated_at": datetime.utcnow().isoformat(),
+              },
+              on_conflict="employee_name,month,year",
+          ).execute()
+          st.success("✅ تم حفظ حصة الإجازة السنوية للعامل!")
+          st.rerun()
+        except Exception as exc:
+          st.error(f"تعذر حفظ الحصة السنوية: {exc}")
+
+  # جدول الرصيد السنوي المتبقي لكل عامل في السنة المختارة
+  balance_rows = []
+  tracked_employees = sorted(set(emp_list) | set(quotas_map.keys()) | {
+      str(r.get("employee_name")).strip() for r in all_abs_rows if r.get("employee_name")
+  })
+
+  for e_name in tracked_employees:
+    if not e_name:
+      continue
+    quota_year = float(quotas_map.get(e_name, 0.0))
+    used_urlaub_year = 0.0
+    used_krank_year = 0.0
+
+    for r in all_abs_rows:
+      if str(r.get("employee_name") or "").strip() != e_name:
+        continue
+      s_dt = _parse_iso_date(r.get("start_date"))
+      e_dt = _parse_iso_date(r.get("end_date"))
+      if s_dt and e_dt:
+        eff_start = max(s_dt, year_start_dt)
+        eff_end = min(e_dt, year_end_dt)
+        if eff_end >= eff_start:
+          ov_days = float((eff_end - eff_start).days + 1)
+          if r.get("absence_type") == "Urlaub":
+            used_urlaub_year += ov_days
+          elif r.get("absence_type") == "Krankenstand":
+            used_krank_year += ov_days
+
+    rest_urlaub_year = round(quota_year - used_urlaub_year, 2)
+    balance_rows.append({
+        "Mitarbeiter": e_name,
+        "Urlaub / Jahr": round(quota_year, 2),
+        "Genommen (Urlaub / Jahr)": round(used_urlaub_year, 2),
+        "Resturlaub (Jahr)": rest_urlaub_year,
+        "Krankenstand (Tage / Jahr)": round(used_krank_year, 2),
+    })
+
+  if balance_rows:
+    st.dataframe(pd.DataFrame(balance_rows), use_container_width=True, hide_index=True)
+  else:
+    st.info("لا توجد بيانات رصيد إجازات لهذه السنة بعد.")
+
+  # ----------------------------------------------------------
+  # 2) تسجيل إجازة (Urlaub) أو مرضية (Krankenstand مع رفع PDF)
+  # ----------------------------------------------------------
+  st.markdown("---")
+  st.subheader("➕ تسجيل إجازة أو مرضية (Urlaub / Krankenstand)")
+
+  with st.form("fleet_add_absence_form", clear_on_submit=True):
+    ac1, ac2, ac3 = st.columns(3)
+    with ac1:
+      ab_emp = st.selectbox("العامل / Mitarbeiter:", emp_list if emp_list else [""], key="ab_emp_select")
+      ab_type = st.selectbox("نوع الغياب:", ["Urlaub", "Krankenstand"])
+    with ac2:
+      ab_start = st.date_input("من تاريخ / Von:", value=date.today())
+      ab_end = st.date_input("إلى تاريخ / Bis:", value=date.today())
+    with ac3:
+      ab_pdf_file = None
+      if ab_type == "Krankenstand":
+        ab_pdf_file = st.file_uploader("رفع ملف Krankenstand (PDF إلزامي للمرضية):", type=["pdf"])
+      else:
+        ab_pdf_file = st.file_uploader("مرفق PDF (اختياري):", type=["pdf"])
+      ab_notes = st.text_input("ملاحظات / Notiz:")
+
+    if st.form_submit_button("✅ حفظ سجل الغياب"):
+      if not (ab_emp or "").strip():
+        st.warning("يرجى اختيار العامل.")
+      elif ab_end < ab_start:
+        st.error("تاريخ النهاية يجب أن يكون مساوياً لتاريخ البداية أو بعده.")
+      elif ab_type == "Krankenstand" and ab_pdf_file is None:
+        st.error("يرجى رفع ملف PDF الخاص بالـ Krankenstand قبل الحفظ.")
+      else:
+        calc_days = float((ab_end - ab_start).days + 1)
+        pdf_name = None
+        pdf_b64 = None
+        if ab_pdf_file is not None:
+          pdf_name = ab_pdf_file.name
+          pdf_b64 = base64.b64encode(ab_pdf_file.getvalue()).decode("utf-8")
+
+        try:
+          supabase.table("employee_absences").insert({
+              "employee_name": str(ab_emp).strip(),
+              "absence_type": ab_type,
+              "start_date": ab_start.isoformat(),
+              "end_date": ab_end.isoformat(),
+              "days_count": calc_days,
+              "pdf_filename": pdf_name,
+              "pdf_base64": pdf_b64,
+              "notes": (ab_notes or "").strip(),
+          }).execute()
+          st.success(f"✅ تم تسجيل {ab_type} ({calc_days:g} يوم) للعامل {ab_emp} بنجاح!")
+          st.rerun()
+        except Exception as exc:
+          st.error(f"تعذر حفظ سجل الغياب: {exc}")
+
+  # ----------------------------------------------------------
+  # 3) سجل الغيابات وتحميل ملفات Krankenstand PDF
+  # ----------------------------------------------------------
+  st.markdown("---")
+  st.subheader("📄 سجل الغيابات وملفات Krankenstand (PDF)")
+
+  if all_abs_rows:
+    disp_rows = []
+    for r in all_abs_rows:
+      disp_rows.append({
+          "ID": r.get("id"),
+          "Mitarbeiter": r.get("employee_name", ""),
+          "Typ": r.get("absence_type", ""),
+          "Von": r.get("start_date", ""),
+          "Bis": r.get("end_date", ""),
+          "Tage": r.get("days_count", ""),
+          "PDF-Datei": r.get("pdf_filename") or "-",
+          "Notiz": r.get("notes") or "",
+      })
+    st.dataframe(pd.DataFrame(disp_rows), use_container_width=True, hide_index=True)
+
+    # تحميل ملف PDF لأي سجل يحتوي على ملف مرفق
+    pdf_records = [r for r in all_abs_rows if r.get("pdf_base64")]
+    if pdf_records:
+      dl_opts = {
+          f"#{r.get('id')} | {r.get('employee_name')} | {r.get('absence_type')} ({r.get('start_date')}) - {r.get('pdf_filename') or 'file.pdf'}": r
+          for r in pdf_records
+      }
+      sel_dl = st.selectbox("اختر ملف PDF لتحميله أو معاينته:", list(dl_opts.keys()), key="ab_pdf_dl_sel")
+      rec_dl = dl_opts[sel_dl]
+      try:
+        raw_pdf_bytes = base64.b64decode(rec_dl["pdf_base64"])
+        st.download_button(
+            label=f"⬇️ تحميل {rec_dl.get('pdf_filename') or 'Krankenstand.pdf'}",
+            data=raw_pdf_bytes,
+            file_name=rec_dl.get("pdf_filename") or f"Krankenstand_{rec_dl.get('employee_name')}_{rec_dl.get('start_date')}.pdf",
+            mime="application/pdf",
+            key=f"ab_dl_btn_{rec_dl.get('id')}",
+        )
+      except Exception as exc:
+        st.warning(f"تعذر فك ترميز ملف PDF: {exc}")
+  else:
+    st.info("لا توجد سجلات إجازات أو مرضيات مسجلة حتى الآن.")
+
+  # ----------------------------------------------------------
+  # 4) معاينة الغائبين لتاريخ معين (لربط التوزيع)
+  # ----------------------------------------------------------
+  st.markdown("---")
+  st.subheader("🔗 معاينة العمال الغائبين في تاريخ محدد (للتوزيع)")
+  check_dist_date = st.date_input("اختر تاريخ التوزيع لفحص الغيابات:", value=date.today(), key="ab_check_dist_date")
+  absent_today_map = get_absent_employees_on_date(check_dist_date)
+  if absent_today_map:
+    st.warning("العمال التاليون في إجازة أو مرضية في هذا التاريخ ولا يُنصح بتوزيعهم:")
+    for emp_k, info_k in absent_today_map.items():
+      st.write(f"• **{emp_k}** — `{info_k['type']}` ({info_k['start_date']} إلى {info_k['end_date']})")
+  else:
+    st.success(f"✅ جميع العمال متاحون بتاريخ {check_dist_date.isoformat()} (لا يوجد غياب مسجل).")
+
+
+
+
+
+
+# ==========================================================
+# ⚠️ Beschwerdeverwaltung (صفحة الشكاوى بالألمانية)
+# ==========================================================
+elif page == t["p14"]:
+  st.title("⚠️ Clean & Care GmbH - Beschwerdeverwaltung")
+  st.markdown("**Am Messezentrum 6, 5020 Salzburg**")
+
+  try:
+    places_options = load_places() if "load_places" in globals() else []
+  except Exception:
+    places_options = []
+
+  def load_complaints():
+    try:
+      res = (
+          supabase.table("complaints")
+          .select("*")
+          .order("complaint_date", desc=True)
+          .order("id", desc=True)
+          .execute()
+      )
+      return res.data if res.data else []
+    except Exception as exc:
+      st.error(f"Fehler beim Laden der Beschwerden: {exc}")
+      return []
+
+  complaints_list = load_complaints()
+
+  # ----------------------------------------------------------
+  # 1) Neue Beschwerde erfassen (تسجيل شكوى جديدة)
+  # ----------------------------------------------------------
+  st.subheader("➕ Neue Beschwerde erfassen")
+
+  with st.form("add_complaint_form", clear_on_submit=True):
+    c1, c2 = st.columns(2)
+    with c1:
+      if places_options:
+        use_custom_ort = st.checkbox("Anderen Ort manuell eingeben", value=False)
+        if use_custom_ort:
+          ort_val = st.text_input("Wo? (Ort / Objekt)")
+        else:
+          ort_val = st.selectbox("Wo? (Ort / Objekt)", options=places_options)
+      else:
+        ort_val = st.text_input("Wo? (Ort / Objekt)")
+
+      von_wem_val = st.text_input("Von wem? (Gemeldet von)")
+
+    with c2:
+      an_wen_val = st.text_input("An wen? (Zuständig / Empfänger)")
+      datum_val = st.date_input("Datum", value=date.today())
+
+    p_col1, p_col2 = st.columns(2)
+    with p_col1:
+      prioritaet_val = st.selectbox("Priorität", ["Niedrig", "Mittel", "Hoch"], index=1)
+    with p_col2:
+      status_val = st.selectbox("Status", ["Offen", "In Bearbeitung", "Erledigt"], index=0)
+
+    beschwerde_val = st.text_area("Was ist die Beschwerde? (Details)", height=110)
+    notizen_val = st.text_input("Zusätzliche Notizen (optional)")
+
+    submitted_complaint = st.form_submit_button("💾 Beschwerde speichern")
+
+    if submitted_complaint:
+      clean_desc = (beschwerde_val or "").strip()
+      clean_ort = (ort_val or "").strip()
+      clean_an_wen = (an_wen_val or "").strip()
+      clean_von_wem = (von_wem_val or "").strip()
+
+      if not clean_desc or not clean_ort or not clean_an_wen or not clean_von_wem:
+        st.warning("Bitte füllen Sie alle Pflichtfelder aus: Was, Wo, An wen und Von wem.")
+      else:
+        try:
+          supabase.table("complaints").insert({
+              "complaint_text": clean_desc,
+              "location_name": clean_ort,
+              "addressed_to": clean_an_wen,
+              "reported_by": clean_von_wem,
+              "complaint_date": datum_val.isoformat(),
+              "priority": prioritaet_val,
+              "status": status_val,
+              "notes": (notizen_val or "").strip(),
+          }).execute()
+          st.success("Beschwerde wurde erfolgreich gespeichert.")
+          st.rerun()
+        except Exception as exc:
+          st.error(f"Fehler beim Speichern der Beschwerde: {exc}")
+
+  # ----------------------------------------------------------
+  # 2) Beschwerdeübersicht & Filter (عرض وتصفية الشكاوى)
+  # ----------------------------------------------------------
+  st.markdown("---")
+  st.subheader("📋 Beschwerdeübersicht")
+
+  if complaints_list:
+    f1, f2, f3 = st.columns(3)
+    with f1:
+      filter_status = st.selectbox("Status filtern", ["Alle", "Offen", "In Bearbeitung", "Erledigt"], key="comp_filter_status")
+    with f2:
+      unique_orts = sorted({str(x.get("location_name") or "").strip() for x in complaints_list if x.get("location_name")})
+      filter_ort = st.selectbox("Ort filtern", ["Alle"] + unique_orts, key="comp_filter_ort")
+    with f3:
+      filter_prio = st.selectbox("Priorität filtern", ["Alle", "Niedrig", "Mittel", "Hoch"], key="comp_filter_prio")
+
+    filtered_complaints = []
+    for item in complaints_list:
+      if filter_status != "Alle" and item.get("status") != filter_status:
+        continue
+      if filter_ort != "Alle" and item.get("location_name") != filter_ort:
+        continue
+      if filter_prio != "Alle" and item.get("priority") != filter_prio:
+        continue
+      filtered_complaints.append(item)
+
+    if filtered_complaints:
+      table_rows = []
+      for item in filtered_complaints:
+        table_rows.append({
+            "ID": item.get("id"),
+            "Datum": item.get("complaint_date", ""),
+            "Wo (Ort)": item.get("location_name", ""),
+            "Von wem": item.get("reported_by", ""),
+            "An wen": item.get("addressed_to", ""),
+            "Beschwerde": item.get("complaint_text", ""),
+            "Priorität": item.get("priority", ""),
+            "Status": item.get("status", ""),
+            "Notizen": item.get("notes") or "",
+        })
+      st.dataframe(pd.DataFrame(table_rows), use_container_width=True, hide_index=True)
+
+      # ----------------------------------------------------------
+      # 3) Status aktualisieren (تحديث حالة الشكوى)
+      # ----------------------------------------------------------
+      st.markdown("---")
+      st.subheader("🔄 Status aktualisieren")
+
+      upd_options = {
+          f"#{r.get('id')} | {r.get('location_name')} | {r.get('reported_by')} -> {r.get('addressed_to')} ({r.get('status')})": r
+          for r in filtered_complaints
+      }
+      u_col1, u_col2, u_col3 = st.columns([2, 1, 1])
+      with u_col1:
+        sel_comp_label = st.selectbox("Beschwerde auswählen", list(upd_options.keys()), key="comp_upd_select")
+      sel_comp = upd_options[sel_comp_label]
+      with u_col2:
+        current_st = sel_comp.get("status") if sel_comp.get("status") in ["Offen", "In Bearbeitung", "Erledigt"] else "Offen"
+        new_st = st.selectbox("Neuer Status", ["Offen", "In Bearbeitung", "Erledigt"], index=["Offen", "In Bearbeitung", "Erledigt"].index(current_st), key="comp_new_status")
+      with u_col3:
+        st.markdown("<br>", unsafe_allow_html=True)
+        if st.button("Status speichern", key="comp_save_status_btn"):
+          try:
+            supabase.table("complaints").update({"status": new_st}).eq("id", sel_comp["id"]).execute()
+            st.success("Status wurde aktualisiert.")
+            st.rerun()
+          except Exception as exc:
+            st.error(f"Fehler beim Aktualisieren: {exc}")
+    else:
+      st.info("Keine Beschwerden für die ausgewählten Filter gefunden.")
+  else:
+    st.info("Noch keine Beschwerden erfasst.")
+
+
+#--------------------------------------------
+#--------------------------------------------
+#-------------------------------------------
+
+
+elif page == t["p15"]:
+  st.title("🗓️ Clean & Care GmbH - Tagesplan & Jahreskalender")
+  st.markdown("**Am Messezentrum 6, 5020 Salzburg**")
+
+  def _parse_plan_iso_date(val):
+    if not val:
+      return None
+    try:
+      return date.fromisoformat(str(val).strip()[:10])
+    except Exception:
+      return None
+
+  def _clean_latin_text(txt: str) -> str:
+    """تنظيف النص وتحويل حروف Umlaut وß لتطبع بوضوح في PDF دون مشاكل."""
+    umlaut_map = {
+        "ä": "a",
+        "ö": "o",
+        "ü": "u",
+        "Ä": "A",
+        "Ö": "O",
+        "Ü": "U",
+        "ß": "ss",
+    }
+    ar_map = {
+        "ا": "a", "أ": "a", "إ": "i", "آ": "aa", "ب": "b", "ت": "t", "ث": "th",
+        "ج": "j", "ح": "h", "خ": "kh", "د": "d", "ذ": "dh", "ر": "r", "ز": "z",
+        "س": "s", "ش": "sh", "ص": "s", "ض": "d", "ط": "t", "ظ": "z", "ع": "a",
+        "غ": "gh", "ف": "f", "ق": "q", "ك": "k", "ل": "l", "م": "m", "ن": "n",
+        "ه": "h", "ة": "a", "و": "w", "ؤ": "w", "ي": "y", "ى": "a", "ئ": "y",
+        "ء": "", "ً": "", "ٌ": "", "ٍ": "", "َ": "", "ُ": "", "ِ": "", "ّ": "", "ْ": "",
+        "؟": "?", "،": ",", "؛": ";", "٠": "0", "١": "1", "٢": "2", "٣": "3", "٤": "4",
+        "٥": "5", "٦": "6", "٧": "7", "٨": "8", "٩": "9",
+    }
+    s = str(txt or "").strip()
+    if not s:
+      return ""
+    out = []
+    for ch in s:
+      if ch in umlaut_map:
+        out.append(umlaut_map[ch])
+      elif ch in ar_map:
+        out.append(ar_map[ch])
+      elif ord(ch) < 128:
+        out.append(ch)
+      else:
+        out.append(" ")
+    return " ".join("".join(out).split())
+
+  def _group_rows_for_display(rows_list: list) -> list:
+    """
+    - إذا للعامل مكان واحد: يعرض الوقت فقط بدون اسم المكان.
+    - إذا للعامل مكانان أو أكثر: يعرض الأماكن تحت بعضها، ويعرض في عمود الوقت اسم المكان مع الوقت لكل مكان تحت بعضه.
+    """
+    grouped_result = []
+    emp_first_index = {}
+
+    for r_item in rows_list:
+      raw_emp = str(r_item.get("employee_name") or "").strip()
+      ort_val = str(r_item.get("ort") or r_item.get("location_name") or "").strip()
+      time_val = str(r_item.get("time_slot") or "").strip()
+
+      if not raw_emp:
+        grouped_result.append({
+            "employee_name": "",
+            "ort_combined": ort_val,
+            "time_combined": time_val,
+        })
+        continue
+
+      if raw_emp not in emp_first_index:
+        emp_first_index[raw_emp] = len(grouped_result)
+        grouped_result.append({
+            "employee_name": raw_emp,
+            "ort_steps": [ort_val] if ort_val else [],
+            "raw_times": [time_val] if time_val else [],
+            "entries": [(ort_val, time_val)],
+        })
+      else:
+        g_idx = emp_first_index[raw_emp]
+        g_obj = grouped_result[g_idx]
+        if ort_val:
+          g_obj["ort_steps"].append(ort_val)
+        if time_val:
+          g_obj["raw_times"].append(time_val)
+        g_obj["entries"].append((ort_val, time_val))
+
+    final_rows = []
+    for item in grouped_result:
+      if not item.get("employee_name"):
+        final_rows.append(item)
+      else:
+        entries = item.get("entries", [])
+        ort_steps = item.get("ort_steps", [])
+        raw_times = item.get("raw_times", [])
+
+        if len(entries) > 1:
+          ort_txt = "\n".join(
+              [f"{idx_o + 1}) {o_name}" for idx_o, o_name in enumerate(ort_steps) if o_name]
+          )
+          time_lines = []
+          for idx_e, (o_n, t_n) in enumerate(entries, start=1):
+            if o_n and t_n:
+              time_lines.append(f"{idx_e}) {o_n}: {t_n}")
+            elif t_n:
+              time_lines.append(f"{idx_e}) {t_n}")
+          time_txt = "\n".join(time_lines)
+        else:
+          ort_txt = ort_steps[0] if ort_steps else ""
+          time_txt = raw_times[0] if raw_times else ""
+
+        final_rows.append({
+            "employee_name": item["employee_name"],
+            "ort_combined": ort_txt,
+            "time_combined": time_txt,
+        })
+    return final_rows
+
+  def _build_city_plan_pdf(plan_dt: date, city_lbl: str, rows_list: list) -> bytes:
+    display_rows = _group_rows_for_display(rows_list)
+    try:
+      from io import BytesIO
+      from xml.sax.saxutils import escape
+      from reportlab.lib import colors
+      from reportlab.lib.pagesizes import A4, landscape
+      from reportlab.lib.styles import getSampleStyleSheet
+      from reportlab.platypus import Paragraph, SimpleDocTemplate, Spacer, Table, TableStyle
+
+      buf = BytesIO()
+      doc = SimpleDocTemplate(
+          buf,
+          pagesize=landscape(A4),
+          topMargin=24,
+          bottomMargin=24,
+          leftMargin=24,
+          rightMargin=24,
+      )
+      styles = getSampleStyleSheet()
+      cell_style = styles["Normal"].clone("CleanPlanCell")
+      cell_style.fontName = "Helvetica"
+      cell_style.fontSize = 9.5
+      cell_style.leading = 14
+
+      title_style = styles["Title"].clone("CleanPlanTitle")
+      title_style.fontName = "Helvetica-Bold"
+      title_style.fontSize = 15
+
+      def _lines_to_xml_br(raw_s: str) -> str:
+        clean_s = _clean_latin_text(raw_s)
+        parts = [escape(p.strip()) for p in clean_s.split("\n") if p.strip()]
+        return "<br/>".join(parts)
+
+      story = []
+      title_txt = escape(_clean_latin_text(f"Clean & Care GmbH - Tagesplan ({city_lbl}) | {plan_dt.isoformat()}"))
+      story.append(Paragraph(title_txt, title_style))
+      story.append(Spacer(1, 10))
+
+      table_data = [["#", "Mitarbeiter", "Ort", "Zeit"]]
+      for idx_i, d_item in enumerate(display_rows, start=1):
+        emp_val = d_item.get("employee_name") or "Offen / Nicht zugewiesen"
+        ort_xml = _lines_to_xml_br(d_item.get("ort_combined") or "")
+        time_xml = _lines_to_xml_br(d_item.get("time_combined") or "")
+
+        table_data.append([
+            str(idx_i),
+            Paragraph(escape(_clean_latin_text(emp_val)), cell_style),
+            Paragraph(ort_xml, cell_style),
+            Paragraph(time_xml, cell_style),
+        ])
+
+      tbl = Table(table_data, colWidths=[40, 210, 310, 260], repeatRows=1)
+      tbl.setStyle(TableStyle([
+          ("BACKGROUND", (0, 0), (-1, 0), colors.HexColor("#1F4E78")),
+          ("TEXTCOLOR", (0, 0), (-1, 0), colors.white),
+          ("FONTNAME", (0, 0), (-1, 0), "Helvetica-Bold"),
+          ("FONTSIZE", (0, 0), (-1, -1), 9.5),
+          ("GRID", (0, 0), (-1, -1), 0.5, colors.grey),
+          ("ROWBACKGROUNDS", (0, 1), (-1, -1), [colors.white, colors.HexColor("#F4F6F9")]),
+          ("VALIGN", (0, 0), (-1, -1), "TOP"),
+          ("TOPPADDING", (0, 0), (-1, -1), 6),
+          ("BOTTOMPADDING", (0, 0), (-1, -1), 6),
+      ]))
+      story.append(tbl)
+      doc.build(story)
+      return buf.getvalue()
+    except Exception:
+      lines = [
+          _clean_latin_text(f"Clean & Care GmbH - Tagesplan ({city_lbl}) | {plan_dt.isoformat()}"),
+          "Am Messezentrum 6, 5020 Salzburg",
+          "-" * 75,
+      ]
+      for idx_i, d_item in enumerate(display_rows, start=1):
+        emp_val = d_item.get("employee_name") or "Offen"
+        ort_val = _clean_latin_text(d_item.get("ort_combined") or "").replace("\n", " / ")
+        time_val = _clean_latin_text(d_item.get("time_combined") or "").replace("\n", " / ")
+        line_str = f"{idx_i}. {emp_val} | Ort: {ort_val} | Zeit: {time_val}"
+        lines.append(line_str)
+
+      def _esc_pdf(s: str) -> str:
+        return s.replace("\\", "\\\\").replace("(", "\\(").replace(")", "\\)")
+
+      content_cmds = ["BT", "/F1 10 Tf", "40 760 Td", "14 TL"]
+      for ln in lines[:45]:
+        content_cmds.append(f"({_esc_pdf(ln)}) Tj T*")
+      content_cmds.append("ET")
+      stream_bytes = "\n".join(content_cmds).encode("latin-1", errors="replace")
+
+      objs = [
+          b"1 0 obj\n<< /Type /Catalog /Pages 2 0 R >>\nendobj\n",
+          b"2 0 obj\n<< /Type /Pages /Kids [3 0 R] /Count 1 >>\nendobj\n",
+          (
+              b"3 0 obj\n<< /Type /Page /Parent 2 0 R /MediaBox [0 0 595 842] "
+              b"/Resources << /Font << /F1 4 0 R >> >> /Contents 5 0 R >>\nendobj\n"
+          ),
+          b"4 0 obj\n<< /Type /Font /Subtype /Type1 /BaseFont /Helvetica >>\nendobj\n",
+          (
+              f"5 0 obj\n<< /Length {len(stream_bytes)} >>\nstream\n".encode("latin-1")
+              + stream_bytes
+              + b"\nendstream\nendobj\n"
+          ),
+      ]
+
+      pdf_out = bytearray(b"%PDF-1.4\n")
+      offsets = [0]
+      for obj_b in objs:
+        offsets.append(len(pdf_out))
+        pdf_out.extend(obj_b)
+
+      xref_pos = len(pdf_out)
+      pdf_out.extend(f"xref\n0 {len(offsets)}\n".encode("latin-1"))
+      pdf_out.extend(b"0000000000 65535 f \n")
+      for off in offsets[1:]:
+        pdf_out.extend(f"{off:010d} 00000 n \n".encode("latin-1"))
+
+      pdf_out.extend(
+          f"trailer\n<< /Size {len(offsets)} /Root 1 0 R >>\nstartxref\n{xref_pos}\n%%EOF".encode("latin-1")
+      )
+      return bytes(pdf_out)
+
+  # ----------------------------------------------------------
+  # 1) اختيار المدينة والتاريخ (اليوم أو بعد شهر / شهرين)
+  # ----------------------------------------------------------
+  st.subheader("📖 اختيار المدينة وصفحة اليوم في الدفتر السنوي")
+
+  try:
+    plan_cities_list = load_cities() if "load_cities" in globals() else []
+  except Exception:
+    plan_cities_list = []
+
+  if not plan_cities_list:
+    plan_cities_list = ["Salzburg", "Graz", "Wien"]
+
+  top_c1, top_c2, top_c3, top_c4 = st.columns([1.6, 2, 0.9, 0.9])
+  with top_c1:
+    selected_plan_city = st.selectbox(
+        t.get("city_label", "Stadt / المدينة"),
+        plan_cities_list,
+        key="plan_city_select",
+    )
+  with top_c2:
+    selected_plan_date = st.date_input(
+        "اختر التاريخ (يمكن اختيار تاريخ بعد شهر أو شهرين):",
+        value=st.session_state.get("active_plan_date", date.today()),
+        key="plan_date_picker",
+    )
+    st.session_state["active_plan_date"] = selected_plan_date
+  with top_c3:
+    st.markdown("<br>", unsafe_allow_html=True)
+    if st.button("📅 اليوم", key="btn_plan_today", use_container_width=True):
+      st.session_state["active_plan_date"] = date.today()
+      st.rerun()
+  with top_c4:
+    st.markdown("<br>", unsafe_allow_html=True)
+    if st.button("+1 شهر", key="btn_plan_plus_1m", use_container_width=True):
+      cur_d = st.session_state.get("active_plan_date", date.today())
+      st.session_state["active_plan_date"] = (pd.Timestamp(cur_d) + pd.DateOffset(months=1)).date()
+      st.rerun()
+
+  # جلب عمال المدينة المختارة فقط
+  try:
+    city_emp_raw = get_employees_by_city(selected_plan_city) if "get_employees_by_city" in globals() else []
+  except Exception:
+    city_emp_raw = []
+
+  if city_emp_raw:
+    plan_emp_list = sorted({str(e).strip() for e in city_emp_raw if str(e).strip()})
+  else:
+    try:
+      fallback_emps = load_employees() if "load_employees" in globals() else []
+    except Exception:
+      fallback_emps = []
+    plan_emp_list = sorted({str(e).strip() for e in fallback_emps if str(e).strip()})
+
+  # جلب أماكن المدينة المختارة فقط
+  city_ort_raw = []
+  try:
+    if "get_places_by_city" in globals():
+      city_ort_raw = get_places_by_city(selected_plan_city) or []
+  except Exception:
+    city_ort_raw = []
+
+  if not city_ort_raw:
+    try:
+      if "load_places" in globals():
+        city_ort_raw = load_places() or []
+    except Exception:
+      city_ort_raw = []
+
+  ort_options = [str(p).strip() for p in city_ort_raw if str(p).strip()]
+
+  try:
+    r_ort_dp = (
+        supabase.table("daily_plans")
+        .select("city,ort,location_name")
+        .eq("city", selected_plan_city)
+        .execute()
+    )
+    for x in (r_ort_dp.data or []):
+      val_o = x.get("ort") or x.get("location_name")
+      if val_o and str(val_o).strip():
+        ort_options.append(str(val_o).strip())
+  except Exception:
+    pass
+
+  ort_options = sorted({o for o in ort_options if o})
+
+  st.info(
+      f"📌 البلان المستقل لمدينة: **{selected_plan_city}** | التاريخ: **{selected_plan_date.strftime('%A, %d.%m.%Y')}** "
+      f"(بعد {(selected_plan_date - date.today()).days} يوم من اليوم)"
+  )
+
+  # فحص الغائبين في التاريخ المختار
+  absent_on_plan_day = {}
+  if "get_absent_employees_on_date" in globals():
+    try:
+      absent_on_plan_day = get_absent_employees_on_date(selected_plan_date)
+    except Exception:
+      absent_on_plan_day = {}
+
+  if absent_on_plan_day:
+    abs_names_str = "، ".join(
+        [f"{emp_n} ({info_v.get('type', '')})" for emp_n, info_v in absent_on_plan_day.items()]
+    )
+    st.warning(f"⚠️ تنبيه غياب في هذا التاريخ ({selected_plan_date.isoformat()}): {abs_names_str}")
+
+  # ----------------------------------------------------------
+  # 2) إضافة مكان ووقت ضمن بلان المدينة المختارة (مع تحديد عدد العمال المطلوبين للمكان)
+  # ----------------------------------------------------------
+  st.markdown("---")
+  st.subheader(f"➕ إضافة إلى بلان مدينة {selected_plan_city} — {selected_plan_date.isoformat()}")
+
+  with st.form(f"add_city_plan_entry_form_{selected_plan_city}"):
+    f1, f2, f3, f4 = st.columns([2, 2, 1.3, 1.1])
+    with f1:
+      ort_selected = st.selectbox(
+          f"اختيار المكان من Ort ({selected_plan_city}):",
+          [""] + ort_options,
+          key=f"plan_ort_select_{selected_plan_city}",
+      )
+    with f2:
+      emp_options = ["— بدون عامل حالياً (أحدده لاحقاً) —"] + plan_emp_list
+      emp_choice = st.selectbox(
+          f"اسم العامل / Mitarbeiter ({selected_plan_city}):",
+          emp_options,
+          index=0,
+          key=f"plan_emp_choice_{selected_plan_city}",
+      )
+    with f3:
+      time_slot_val = st.text_input(
+          "الوقت / Zeit:",
+          value="08:00 - 12:00",
+          placeholder="مثال: 08:00 - 12:00 أو 09:30",
+      )
+    with f4:
+      req_workers_val = st.number_input(
+          "عدد العمال المطلوبين:",
+          min_value=1,
+          max_value=50,
+          value=1,
+          step=1,
+      )
+
+    submitted_plan = st.form_submit_button(f"💾 حفظ في بلان ({selected_plan_city})")
+
+    if submitted_plan:
+      final_ort = (ort_selected or "").strip()
+      if emp_choice == "— بدون عامل حالياً (أحدده لاحقاً) —":
+        final_emp = ""
+      else:
+        final_emp = str(emp_choice or "").strip()
+
+      final_time = (time_slot_val or "").strip()
+
+      if not final_ort:
+        st.warning("يرجى اختيار Ort من القائمة.")
+      elif not final_time:
+        st.warning("يرجى إدخال الوقت.")
+      else:
+        if final_emp and final_emp in absent_on_plan_day:
+          st.warning(
+              f"ملاحظة: العامل **{final_emp}** مسجل كغائب ({absent_on_plan_day[final_emp].get('type')}) "
+              f"في تاريخ {selected_plan_date.isoformat()}، تم الحفظ مع إبقاء التنبيه واضحاً."
+          )
+        try:
+          supabase.table("daily_plans").insert({
+              "plan_date": selected_plan_date.isoformat(),
+              "city": selected_plan_city,
+              "ort": final_ort,
+              "location_name": final_ort,
+              "employee_name": final_emp if final_emp else None,
+              "time_slot": final_time,
+              "required_workers": int(req_workers_val),
+              "notes": "",
+              "updated_at": datetime.utcnow().isoformat(),
+          }).execute()
+          emp_msg = final_emp if final_emp else "بدون عامل (يُحدّد لاحقاً)"
+          st.success(
+              f"✅ تمت الإضافة إلى بلان مدينة ({selected_plan_city}): {final_ort} — {emp_msg} — {final_time}."
+          )
+          st.rerun()
+        except Exception as exc:
+          st.error(f"تعذر حفظ السطر في بلان المدينة: {exc}")
+
+  # ----------------------------------------------------------
+  # 3) عرض بلان المدينة المختارة + تعيين عامل + حذف + PDF
+  # ----------------------------------------------------------
+  st.markdown("---")
+  st.subheader(f"📋 بلان مدينة {selected_plan_city} — {selected_plan_date.isoformat()}")
+
+  try:
+    day_res = (
+        supabase.table("daily_plans")
+        .select("*")
+        .eq("plan_date", selected_plan_date.isoformat())
+        .eq("city", selected_plan_city)
+        .order("id", desc=False)
+        .execute()
+    )
+    city_plan_rows = day_res.data or []
+  except Exception as exc:
+    st.error(f"تعذر قراءة بلان المدينة: {exc}")
+    city_plan_rows = []
+
+  if city_plan_rows:
+    grouped_display_rows = _group_rows_for_display(city_plan_rows)
+
+    city_table_data = []
+    for idx_r, d_item in enumerate(grouped_display_rows, start=1):
+      raw_emp = str(d_item.get("employee_name") or "").strip()
+
+      if not raw_emp:
+        emp_lbl = "⏳ لم يُحدّد بعد"
+      else:
+        emp_lbl = raw_emp
+        if raw_emp in absent_on_plan_day:
+          emp_lbl = f"{emp_lbl} ⚠️ ({absent_on_plan_day[raw_emp].get('type')})"
+
+      city_table_data.append({
+          "#": idx_r,
+          "العامل / Mitarbeiter": emp_lbl,
+          "الأماكن / Ort": d_item.get("ort_combined") or "",
+          "الوقت / Zeit": d_item.get("time_combined") or "",
+      })
+
+    st.dataframe(pd.DataFrame(city_table_data), use_container_width=True, hide_index=True)
+
+    pdf_bytes = _build_city_plan_pdf(selected_plan_date, selected_plan_city, city_plan_rows)
+    st.download_button(
+        label=f"📄 تحميل ملف PDF لبلان مدينة ({selected_plan_city}) — {selected_plan_date.isoformat()}",
+        data=pdf_bytes,
+        file_name=f"Tagesplan_{selected_plan_city}_{selected_plan_date.isoformat()}.pdf".replace(" ", "_"),
+        mime="application/pdf",
+        key=f"dl_city_pdf_{selected_plan_city}_{selected_plan_date.isoformat()}",
+    )
+
+    # تعيين أو تغيير اسم العامل لسطر في بلان هذه المدينة فقط
+    st.markdown(f"#### 👷 تعيين أو تعديل اسم العامل لسطر في بلان ({selected_plan_city})")
+    assign_map = {
+        f"#{i} | {r.get('time_slot')} | {r.get('ort') or r.get('location_name')} | العامل الحالي: {r.get('employee_name') or 'غير محدد'} (ID: {r.get('id')})": r
+        for i, r in enumerate(city_plan_rows, start=1)
+    }
+    as_c1, as_c2, as_c3 = st.columns([2.5, 2, 1])
+    with as_c1:
+      sel_assign_lbl = st.selectbox(
+          "اختر السطر لتحديد أو تغيير العامل:",
+          list(assign_map.keys()),
+          key=f"city_assign_row_sel_{selected_plan_city}",
+      )
+    target_row_obj = assign_map[sel_assign_lbl]
+    current_row_emp = str(target_row_obj.get("employee_name") or "").strip()
+
+    with as_c2:
+      assign_emp_opts = ["— إزالة العامل / تركه فارغاً —"] + plan_emp_list
+      default_idx = assign_emp_opts.index(current_row_emp) if current_row_emp in assign_emp_opts else 0
+
+      sel_new_emp = st.selectbox(
+          f"اختر اسم العامل ({selected_plan_city}):",
+          assign_emp_opts,
+          index=default_idx,
+          key=f"city_assign_emp_sel_{selected_plan_city}",
+      )
+
+    with as_c3:
+      st.markdown("<br>", unsafe_allow_html=True)
+      if st.button("✔️ حفظ العامل", key=f"city_assign_save_btn_{selected_plan_city}", use_container_width=True):
+        if sel_new_emp == "— إزالة العامل / تركه فارغاً —":
+          updated_emp_val = None
+        else:
+          updated_emp_val = str(sel_new_emp).strip() or None
+
+        try:
+          supabase.table("daily_plans").update({
+              "city": selected_plan_city,
+              "employee_name": updated_emp_val,
+              "updated_at": datetime.utcnow().isoformat(),
+          }).eq("id", target_row_obj.get("id")).execute()
+          st.success("✅ تم تحديث اسم العامل بنجاح.")
+          st.rerun()
+        except Exception as exc:
+          st.error(f"تعذر تحديث اسم العامل: {exc}")
+
+    # حذف سطر ضمن بلان هذه المدينة فقط
+    del_map = {
+        f"#{i} | {r.get('time_slot')} | {r.get('ort') or r.get('location_name')} → {r.get('employee_name') or 'بدون عامل'} (ID: {r.get('id')})": r.get("id")
+        for i, r in enumerate(city_plan_rows, start=1)
+    }
+    d_col1, d_col2 = st.columns([3, 1])
+    with d_col1:
+      sel_del_label = st.selectbox(
+          f"اختر سطراً لحذفه من بلان ({selected_plan_city}):",
+          list(del_map.keys()),
+          key=f"city_del_sel_{selected_plan_city}",
+      )
+    with d_col2:
+      st.markdown("<br>", unsafe_allow_html=True)
+      if st.button("🗑️ حذف السطر", key=f"city_del_btn_{selected_plan_city}", use_container_width=True):
+        try:
+          supabase.table("daily_plans").delete().eq("id", del_map[sel_del_label]).execute()
+          st.success("✅ تم حذف السطر بنجاح.")
+          st.rerun()
+        except Exception as exc:
+          st.error(f"تعذر حذف السطر: {exc}")
+  else:
+    st.info(f"لا توجد سطور مسجلة في بلان مدينة **{selected_plan_city}** بتاريخ {selected_plan_date.isoformat()} بعد.")
+
+  # ----------------------------------------------------------
+  # 4) جدول المكان والتاريخ وعدد العمال المطلوبين لليوم المختار وللأيام المسجلة مسبقاً
+  # ----------------------------------------------------------
+  st.markdown("---")
+  st.subheader("📚 جدول الأماكن والتاريخ وعدد العمال المطلوبين (اليوم والأيام المسجلة مسبقاً)")
+
+  try:
+    all_plans_res = (
+        supabase.table("daily_plans")
+        .select("*")
+        .order("plan_date", desc=False)
+        .execute()
+    )
+    all_plans_rows = all_plans_res.data or []
+  except Exception as exc:
+    st.error(f"تعذر قراءة سجل الخطط: {exc}")
+    all_plans_rows = []
+
+  req_c1, req_c2, req_c3 = st.columns([2, 1.2, 1])
+  with req_c1:
+    req_ort_sel = st.selectbox(
+        f"تحديد أو تحديث عدد العمال المطلوبين لمكان في {selected_plan_city}:",
+        ([""] + ort_options) if ort_options else [""],
+        key=f"req_workers_ort_sel_{selected_plan_city}",
+    )
+  with req_c2:
+    req_count_input = st.number_input(
+        "العدد المطلوب:",
+        min_value=1,
+        max_value=50,
+        value=1,
+        step=1,
+        key=f"req_workers_num_{selected_plan_city}",
+    )
+  with req_c3:
+    st.markdown("<br>", unsafe_allow_html=True)
+    if st.button("✔️ حفظ العدد", key=f"req_workers_save_{selected_plan_city}", use_container_width=True):
+      if not req_ort_sel:
+        st.warning("اختر المكان أولاً.")
+      else:
+        try:
+          matching_rows = [
+              r for r in all_plans_rows
+              if str(r.get("plan_date") or "").strip()[:10] == selected_plan_date.isoformat()
+              and str(r.get("ort") or r.get("location_name") or "").strip() == req_ort_sel
+              and (
+                  not str(r.get("city") or "").strip()
+                  or str(r.get("city") or "").strip() == selected_plan_city
+              )
+          ]
+          if matching_rows:
+            for m_row in matching_rows:
+              supabase.table("daily_plans").update({
+                  "required_workers": int(req_count_input),
+                  "updated_at": datetime.utcnow().isoformat(),
+              }).eq("id", m_row.get("id")).execute()
+          else:
+            supabase.table("daily_plans").insert({
+                "plan_date": selected_plan_date.isoformat(),
+                "city": selected_plan_city,
+                "ort": req_ort_sel,
+                "location_name": req_ort_sel,
+                "employee_name": None,
+                "time_slot": "08:00 - 12:00",
+                "required_workers": int(req_count_input),
+                "notes": "",
+                "updated_at": datetime.utcnow().isoformat(),
+            }).execute()
+          st.success(f"✅ تم حفظ العدد المطلوب ({int(req_count_input)}) للمكان ({req_ort_sel}) بتاريخ {selected_plan_date.isoformat()}.")
+          st.rerun()
+        except Exception as exc:
+          st.error(f"تعذر حفظ العدد المطلوب: {exc}")
+
+  if all_plans_rows:
+    place_date_map = {}
+    for p_row in all_plans_rows:
+      p_dt_str = str(p_row.get("plan_date") or "").strip()[:10]
+      p_ort_str = str(p_row.get("ort") or p_row.get("location_name") or "").strip()
+      if not p_dt_str or not p_ort_str:
+        continue
+      key_pair = (p_dt_str, p_ort_str)
+      req_w = p_row.get("required_workers")
+      try:
+        req_w_int = int(req_w) if req_w is not None and str(req_w).strip() != "" else 1
+      except Exception:
+        req_w_int = 1
+
+      if key_pair not in place_date_map:
+        place_date_map[key_pair] = {
+            "المكان / Ort": p_ort_str,
+            "التاريخ / Datum": p_dt_str,
+            "عدد العمال المطلوبين": req_w_int,
+        }
+      else:
+        if req_w is not None and str(req_w).strip() != "":
+          place_date_map[key_pair]["عدد العمال المطلوبين"] = req_w_int
+
+    summary_rows = [
+        place_date_map[k]
+        for k in sorted(place_date_map.keys(), key=lambda x: (x[0], x[1]))
+    ]
+    st.dataframe(pd.DataFrame(summary_rows), use_container_width=True, hide_index=True)
+
+    jump_dates = sorted({k[0] for k in place_date_map.keys()})
+    j_col1, j_col2 = st.columns([3, 1])
+    with j_col1:
+      jump_sel = st.selectbox("الانتقال السريع إلى يوم مخطط:", jump_dates, key="plan_jump_sel")
+    with j_col2:
+      st.markdown("<br>", unsafe_allow_html=True)
+      if st.button("📖 فتح هذا اليوم", key="plan_jump_btn", use_container_width=True):
+        parsed_jump = _parse_plan_iso_date(jump_sel)
+        if parsed_jump:
+          st.session_state["active_plan_date"] = parsed_jump
+          st.rerun()
+  else:
+    st.info("لا توجد أيام أو أماكن مسجلة في الدفتر السنوي حتى الآن.")
