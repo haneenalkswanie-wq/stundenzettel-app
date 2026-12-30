@@ -4610,6 +4610,7 @@ elif page == t["p15"]:
     display_rows = _group_rows_for_display(rows_list)
     try:
       from io import BytesIO
+      from xml.sax.saxutils import escape
       from reportlab.lib import colors
       from reportlab.lib.pagesizes import A4, landscape
       from reportlab.lib.styles import getSampleStyleSheet
@@ -4628,38 +4629,38 @@ elif page == t["p15"]:
       cell_style = styles["Normal"].clone("CleanPlanCell")
       cell_style.fontName = "Helvetica"
       cell_style.fontSize = 9.5
-      cell_style.leading = 13.5
+      cell_style.leading = 14
 
       title_style = styles["Title"].clone("CleanPlanTitle")
       title_style.fontName = "Helvetica-Bold"
       title_style.fontSize = 15
 
-      def _to_pdf_lines_html(raw_s: str) -> str:
+      def _lines_to_xml_br(raw_s: str) -> str:
         clean_s = _clean_latin_text(raw_s)
-        parts = clean_s.split("\n")
+        parts = [escape(p.strip()) for p in clean_s.split("\n") if p.strip()]
         return "<br/>".join(parts)
 
       story = []
-      title_txt = _clean_latin_text(f"Clean & Care GmbH - Tagesplan ({city_lbl}) | {plan_dt.isoformat()}")
+      title_txt = escape(_clean_latin_text(f"Clean & Care GmbH - Tagesplan ({city_lbl}) | {plan_dt.isoformat()}"))
       story.append(Paragraph(title_txt, title_style))
       story.append(Spacer(1, 10))
 
       table_data = [["#", "Mitarbeiter", "Ort", "Zeit", "Notiz"]]
       for idx_i, d_item in enumerate(display_rows, start=1):
         emp_val = d_item.get("employee_name") or "Offen / Nicht zugewiesen"
-        ort_val = _to_pdf_lines_html(d_item.get("ort_combined") or "")
-        time_val = _to_pdf_lines_html(d_item.get("time_combined") or "")
-        note_val = _to_pdf_lines_html(d_item.get("notes_combined") or "")
+        ort_xml = _lines_to_xml_br(d_item.get("ort_combined") or "")
+        time_xml = _lines_to_xml_br(d_item.get("time_combined") or "")
+        note_xml = _lines_to_xml_br(d_item.get("notes_combined") or "")
 
         table_data.append([
             str(idx_i),
-            Paragraph(_clean_latin_text(emp_val), cell_style),
-            Paragraph(ort_val, cell_style),
-            Paragraph(time_val, cell_style),
-            Paragraph(note_val, cell_style),
+            Paragraph(escape(_clean_latin_text(emp_val)), cell_style),
+            Paragraph(ort_xml, cell_style),
+            Paragraph(time_xml, cell_style),
+            Paragraph(note_xml, cell_style),
         ])
 
-      tbl = Table(table_data, colWidths=[35, 170, 250, 175, 190], repeatRows=1)
+      tbl = Table(table_data, colWidths=[35, 165, 290, 175, 155], repeatRows=1)
       tbl.setStyle(TableStyle([
           ("BACKGROUND", (0, 0), (-1, 0), colors.HexColor("#1F4E78")),
           ("TEXTCOLOR", (0, 0), (-1, 0), colors.white),
@@ -4667,7 +4668,7 @@ elif page == t["p15"]:
           ("FONTSIZE", (0, 0), (-1, -1), 9.5),
           ("GRID", (0, 0), (-1, -1), 0.5, colors.grey),
           ("ROWBACKGROUNDS", (0, 1), (-1, -1), [colors.white, colors.HexColor("#F4F6F9")]),
-          ("VALIGN", (0, 0), (-1, -1), "MIDDLE"),
+          ("VALIGN", (0, 0), (-1, -1), "TOP"),
           ("TOPPADDING", (0, 0), (-1, -1), 6),
           ("BOTTOMPADDING", (0, 0), (-1, -1), 6),
       ]))
@@ -4836,7 +4837,7 @@ elif page == t["p15"]:
     st.warning(f"⚠️ تنبيه غياب في هذا التاريخ ({selected_plan_date.isoformat()}): {abs_names_str}")
 
   # ----------------------------------------------------------
-  # 2) إضافة مكان ووقت ضمن بلان المدينة المختارة (العامل اختياري)
+  # 2) إضافة مكان ووقت ضمن بلان المدينة المختارة (بدون إضافة يدوية، والعامل اختياري)
   # ----------------------------------------------------------
   st.markdown("---")
   st.subheader(f"➕ إضافة إلى بلان مدينة {selected_plan_city} — {selected_plan_date.isoformat()}")
@@ -4849,21 +4850,13 @@ elif page == t["p15"]:
           [""] + ort_options,
           key=f"plan_ort_select_{selected_plan_city}",
       )
-      ort_custom = st.text_input(
-          "أو اكتب Ort جديد يدوياً:",
-          placeholder="مثال: Objekt / Hotel ...",
-      )
     with f2:
-      emp_options = ["— بدون عامل حالياً (أحدده لاحقاً) —"] + plan_emp_list + ["✍️ كتابة اسم يدوي..."]
+      emp_options = ["— بدون عامل حالياً (أحدده لاحقاً) —"] + plan_emp_list
       emp_choice = st.selectbox(
           f"اسم العامل / Mitarbeiter ({selected_plan_city}):",
           emp_options,
           index=0,
           key=f"plan_emp_choice_{selected_plan_city}",
-      )
-      emp_manual = st.text_input(
-          "اسم العامل يدوياً (إذا اخترت كتابة اسم يدوي):",
-          placeholder="اكتب اسم العامل هنا",
       )
     with f3:
       time_slot_val = st.text_input(
@@ -4879,18 +4872,16 @@ elif page == t["p15"]:
     submitted_plan = st.form_submit_button(f"💾 حفظ في بلان ({selected_plan_city})")
 
     if submitted_plan:
-      final_ort = (ort_custom or ort_selected or "").strip()
+      final_ort = (ort_selected or "").strip()
       if emp_choice == "— بدون عامل حالياً (أحدده لاحقاً) —":
         final_emp = ""
-      elif emp_choice == "✍️ كتابة اسم يدوي...":
-        final_emp = (emp_manual or "").strip()
       else:
         final_emp = str(emp_choice or "").strip()
 
       final_time = (time_slot_val or "").strip()
 
       if not final_ort:
-        st.warning("يرجى اختيار Ort أو كتابة اسم المكان.")
+        st.warning("يرجى اختيار Ort من القائمة.")
       elif not final_time:
         st.warning("يرجى إدخال الوقت.")
       else:
@@ -4919,7 +4910,7 @@ elif page == t["p15"]:
           st.error(f"تعذر حفظ السطر في بلان المدينة: {exc}")
 
   # ----------------------------------------------------------
-  # 3) عرض بلان المدينة المختارة بشكل مبسط وواضح للعمال + ملاحظات + تعيين عامل + حذف + PDF
+  # 3) عرض بلان المدينة المختارة + تعيين عامل + حذف + PDF
   # ----------------------------------------------------------
   st.markdown("---")
   st.subheader(f"📋 بلان مدينة {selected_plan_city} — {selected_plan_date.isoformat()}")
@@ -4971,42 +4962,6 @@ elif page == t["p15"]:
         key=f"dl_city_pdf_{selected_plan_city}_{selected_plan_date.isoformat()}",
     )
 
-    # إضافة أو تعديل الملاحظات لأي سطر محفوظ بعد الحفظ
-    st.markdown(f"#### 📝 إضافة أو تعديل ملاحظة لسطر محفوظ في بلان ({selected_plan_city})")
-    note_row_map = {
-        f"#{i} | {r.get('time_slot')} | {r.get('ort') or r.get('location_name')} | العامل: {r.get('employee_name') or 'بدون عامل'} | الملاحظة الحالية: {r.get('notes') or 'لا يوجد'} (ID: {r.get('id')})": r
-        for i, r in enumerate(city_plan_rows, start=1)
-    }
-    nt_c1, nt_c2, nt_c3 = st.columns([2.2, 2.3, 1])
-    with nt_c1:
-      sel_note_lbl = st.selectbox(
-          "اختر السطر لإضافة أو تعديل ملاحظته:",
-          list(note_row_map.keys()),
-          key=f"city_note_row_sel_{selected_plan_city}",
-      )
-    target_note_row = note_row_map[sel_note_lbl]
-    current_note_val = str(target_note_row.get("notes") or "").strip()
-
-    with nt_c2:
-      updated_note_input = st.text_input(
-          "نص الملاحظة:",
-          value=current_note_val,
-          placeholder="اكتب ملاحظتكِ هنا بعد الحفظ...",
-          key=f"city_note_txt_{selected_plan_city}_{target_note_row.get('id')}",
-      )
-    with nt_c3:
-      st.markdown("<br>", unsafe_allow_html=True)
-      if st.button("💾 حفظ الملاحظة", key=f"city_note_save_btn_{selected_plan_city}_{target_note_row.get('id')}", use_container_width=True):
-        try:
-          supabase.table("daily_plans").update({
-              "notes": (updated_note_input or "").strip(),
-              "updated_at": datetime.utcnow().isoformat(),
-          }).eq("id", target_note_row.get("id")).execute()
-          st.success("✅ تم حفظ الملاحظة بنجاح.")
-          st.rerun()
-        except Exception as exc:
-          st.error(f"تعذر حفظ الملاحظة: {exc}")
-
     # تعيين أو تغيير اسم العامل لسطر في بلان هذه المدينة فقط
     st.markdown(f"#### 👷 تعيين أو تعديل اسم العامل لسطر في بلان ({selected_plan_city})")
     assign_map = {
@@ -5024,12 +4979,8 @@ elif page == t["p15"]:
     current_row_emp = str(target_row_obj.get("employee_name") or "").strip()
 
     with as_c2:
-      assign_emp_opts = ["— إزالة العامل / تركه فارغاً —"] + plan_emp_list + ["✍️ كتابة اسم يدوي..."]
-      default_idx = 0
-      if current_row_emp in plan_emp_list:
-        default_idx = assign_emp_opts.index(current_row_emp)
-      elif current_row_emp:
-        default_idx = len(assign_emp_opts) - 1
+      assign_emp_opts = ["— إزالة العامل / تركه فارغاً —"] + plan_emp_list
+      default_idx = assign_emp_opts.index(current_row_emp) if current_row_emp in assign_emp_opts else 0
 
       sel_new_emp = st.selectbox(
           f"اختر اسم العامل ({selected_plan_city}):",
@@ -5037,19 +4988,12 @@ elif page == t["p15"]:
           index=default_idx,
           key=f"city_assign_emp_sel_{selected_plan_city}",
       )
-      manual_new_emp = st.text_input(
-          "أو اكتب اسم العامل يدوياً:",
-          value=current_row_emp if current_row_emp not in plan_emp_list else "",
-          key=f"city_assign_emp_manual_{selected_plan_city}",
-      )
 
     with as_c3:
       st.markdown("<br>", unsafe_allow_html=True)
       if st.button("✔️ حفظ العامل", key=f"city_assign_save_btn_{selected_plan_city}", use_container_width=True):
         if sel_new_emp == "— إزالة العامل / تركه فارغاً —":
           updated_emp_val = None
-        elif sel_new_emp == "✍️ كتابة اسم يدوي...":
-          updated_emp_val = (manual_new_emp or "").strip() or None
         else:
           updated_emp_val = str(sel_new_emp).strip() or None
 
