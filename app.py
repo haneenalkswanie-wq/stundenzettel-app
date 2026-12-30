@@ -5,12 +5,61 @@ import os
 import pandas as pd
 from reportlab.lib import colors
 from reportlab.lib.pagesizes import A4, landscape
+from reportlab.lib.styles import ParagraphStyle, getSampleStyleSheet
+from reportlab.pdfbase import pdfmetrics
+from reportlab.pdfbase.ttfonts import TTFont
 from reportlab.platypus import Paragraph, SimpleDocTemplate, Spacer, Table, TableStyle
-from reportlab.lib.styles import getSampleStyleSheet, ParagraphStyle
 import streamlit as st
-from supabase import create_client, Client
-from datetime import datetime
+from supabase import Client, create_client
+import arabic_reshaper
+from bidi.algorithm import get_display
+import base64
+from datetime import date
 
+
+
+
+def _register_arabic_font():
+  font_candidates = [
+      "/usr/share/fonts/truetype/dejavu/DejaVuSans.ttf",
+      "/usr/share/fonts/truetype/freefont/FreeSans.ttf",
+      "C:/Windows/Fonts/arial.ttf",
+      "DejaVuSans.ttf",
+  ]
+  for path in font_candidates:
+    if os.path.exists(path):
+      try:
+        pdfmetrics.registerFont(TTFont("ArabicSupportFont", path))
+        return "ArabicSupportFont"
+      except Exception:
+        pass
+  return "Helvetica"
+
+
+PDF_FONT_NAME = _register_arabic_font()
+
+
+def shape_ar(text_val):
+  if text_val is None:
+    return ""
+  s = str(text_val)
+  if not s.strip():
+    return s
+  has_arabic = any("\u0600" <= ch <= "\u06FF" or "\u0750" <= ch <= "\u077F" for ch in s)
+  if not has_arabic:
+    return s
+  try:
+    reshaped = arabic_reshaper.reshape(s)
+    return get_display(reshaped)
+  except Exception:
+    return s
+
+
+
+
+
+
+#---------------------------------------------------
 # إعدادات الصفحة
 st.set_page_config(
     page_title="Clean & Care - Stundenzettel", page_icon="📋", layout="wide"
@@ -73,35 +122,32 @@ check_login()
 # ---------------------------------------------------------
 def init_db_supabase():
   try:
-    # التحقق من العمال
     res = supabase.table("employees").select("name").execute()
     if not res.data or len(res.data) == 0:
       for emp in ["Sakleh Alsoudi", "Alaa Edin Ibrahim"]:
-        supabase.table("employees").upsert({"name": emp}).execute()
-        
-    # التحقق من الأماكن
+        supabase.table("employees").upsert({"name": emp}, on_conflict="name").execute()
+
     res_p = supabase.table("places").select("name").execute()
     if not res_p.data or len(res_p.data) == 0:
       for place in ["Limehome Salzburg", "Nespresso Store", "IKEA Wals", "Villach Hauptplatz"]:
-        supabase.table("places").upsert({"name": place}).execute()
+        supabase.table("places").upsert({"name": place}, on_conflict="name").execute()
 
-    # التحقق من المدن (Cities)
     res_c = supabase.table("cities").select("name").execute()
     if not res_c.data or len(res_c.data) == 0:
       for city in ["Salzburg", "Villach", "Klagenfurt", "Bregenz"]:
-        supabase.table("cities").upsert({"name": city}).execute()
+        supabase.table("cities").upsert({"name": city}, on_conflict="name").execute()
 
-    # التحقق من جدول ربط العمال بالمدن (employee_cities)
     res_ec = supabase.table("employee_cities").select("*").execute()
     if not res_ec.data or len(res_ec.data) == 0:
       default_mappings = [
           {"employee": "Sakleh Alsoudi", "city": "Salzburg"},
-          {"employee": "Alaa Edin Ibrahim", "city": "Salzburg"}
+          {"employee": "Alaa Edin Ibrahim", "city": "Salzburg"},
       ]
       for m in default_mappings:
-        supabase.table("employee_cities").upsert(m).execute()
+        supabase.table("employee_cities").upsert(m, on_conflict="employee").execute()
   except Exception as e:
     st.sidebar.warning(f"ملاحظة اتصال قاعدة البيانات: {e}")
+
 
 init_db_supabase()
 
@@ -110,20 +156,27 @@ def load_employees():
   try:
     res = supabase.table("employees").select("name").execute()
     if res.data:
-      return sorted([row["name"] for row in res.data])
-  except:
+      return sorted([str(row["name"]).strip() for row in res.data if row.get("name")])
+  except Exception:
     pass
   return ["Sakleh Alsoudi", "Alaa Edin Ibrahim"]
 
 
 def save_employees(emp_list):
   try:
+    clean_list = [str(e).strip() for e in emp_list if str(e).strip()]
     existing = supabase.table("employees").select("name").execute()
-    if existing.data:
-      for row in existing.data:
-        supabase.table("employees").delete().eq("name", row["name"]).execute()
-    for emp in emp_list:
-      supabase.table("employees").upsert({"name": emp}).execute()
+    existing_names = [str(row["name"]).strip() for row in (existing.data or []) if row.get("name")]
+
+    # حذف العمال المحذوفين فقط دون مسح الجدول بالكامل أو المساس بـ max_hours
+    for old_name in existing_names:
+      if old_name not in clean_list:
+        supabase.table("employees").delete().eq("name", old_name).execute()
+
+    # إضافة العمال الجدد فقط دون لمس max_hours للعمال الحاليين
+    new_rows = [{"name": emp} for emp in clean_list if emp not in existing_names]
+    if new_rows:
+      supabase.table("employees").upsert(new_rows, on_conflict="name").execute()
   except Exception as e:
     st.error(f"خطأ في حفظ العمال: {e}")
 
@@ -132,60 +185,73 @@ def load_places():
   try:
     res = supabase.table("places").select("name").execute()
     if res.data:
-      return sorted([row["name"] for row in res.data])
-  except:
+      return sorted([str(row["name"]).strip() for row in res.data if row.get("name")])
+  except Exception:
     pass
   return ["Limehome Salzburg", "Nespresso Store", "IKEA Wals", "Villach Hauptplatz"]
 
 
 def save_places(places_list):
   try:
+    clean_places = [str(p).strip() for p in places_list if str(p).strip()]
     existing = supabase.table("places").select("name").execute()
-    if existing.data:
-      for row in existing.data:
-        supabase.table("places").delete().eq("name", row["name"]).execute()
-    for place in places_list:
-      supabase.table("places").upsert({"name": place}).execute()
+    existing_places = [str(row["name"]).strip() for row in (existing.data or []) if row.get("name")]
+
+    for old_p in existing_places:
+      if old_p not in clean_places:
+        supabase.table("places").delete().eq("name", old_p).execute()
+
+    new_places = [{"name": p} for p in clean_places if p not in existing_places]
+    if new_places:
+      supabase.table("places").upsert(new_places, on_conflict="name").execute()
   except Exception as e:
     st.error(f"خطأ في حفظ الأماكن: {e}")
 
 
-# دوال إدارة المدن والربط
 def load_cities():
   try:
     res = supabase.table("cities").select("name").execute()
     if res.data:
-      return sorted([row["name"] for row in res.data])
-  except:
+      return sorted([str(row["name"]).strip() for row in res.data if row.get("name")])
+  except Exception:
     pass
   return ["Salzburg", "Villach", "Klagenfurt", "Bregenz"]
 
 
 def save_cities(cities_list):
   try:
+    clean_cities = [str(c).strip() for c in cities_list if str(c).strip()]
     existing = supabase.table("cities").select("name").execute()
-    if existing.data:
-      for row in existing.data:
-        supabase.table("cities").delete().eq("name", row["name"]).execute()
-    for city in cities_list:
-      supabase.table("cities").upsert({"name": city}).execute()
+    existing_cities = [str(row["name"]).strip() for row in (existing.data or []) if row.get("name")]
+
+    for old_c in existing_cities:
+      if old_c not in clean_cities:
+        supabase.table("cities").delete().eq("name", old_c).execute()
+
+    new_cities = [{"name": c} for c in clean_cities if c not in existing_cities]
+    if new_cities:
+      supabase.table("cities").upsert(new_cities, on_conflict="name").execute()
   except Exception as e:
     st.error(f"خطأ في حفظ المدن: {e}")
 
 
 def get_employee_city(emp_name):
+  clean_emp = str(emp_name).strip()
   try:
-    res = supabase.table("employee_cities").select("city").eq("employee", emp_name).execute()
+    res = supabase.table("employee_cities").select("city").eq("employee", clean_emp).limit(1).execute()
     if res.data and len(res.data) > 0:
       return res.data[0]["city"]
-  except:
+  except Exception:
     pass
   return "Salzburg"
 
 
 def set_employee_city(emp_name, city_name):
+  clean_emp = str(emp_name).strip()
   try:
-    supabase.table("employee_cities").upsert({"employee": emp_name, "city": city_name}).execute()
+    supabase.table("employee_cities").upsert(
+        {"employee": clean_emp, "city": city_name}, on_conflict="employee"
+    ).execute()
   except Exception as e:
     st.error(f"خطأ في ربط العامل بالمدينة: {e}")
 
@@ -194,61 +260,84 @@ def get_employees_by_city(city_name):
   all_emps = load_employees()
   if city_name == "Alle Städte" or not city_name:
     return all_emps
-  filtered = []
-  for emp in all_emps:
-    if get_employee_city(emp) == city_name:
-      filtered.append(emp)
+
+  city_map = {}
+  try:
+    res = supabase.table("employee_cities").select("employee, city").execute()
+    if res.data:
+      for row in res.data:
+        emp_k = str(row.get("employee") or "").strip()
+        city_v = str(row.get("city") or "").strip()
+        if emp_k:
+          city_map[emp_k] = city_v
+  except Exception:
+    pass
+
+  filtered = [emp for emp in all_emps if city_map.get(emp, "Salzburg") == city_name]
   return filtered if filtered else all_emps
 
 
 def load_employee_month_hours(emp_name, month_str, year_val):
   try:
-    res = supabase.table("monthly_hours").select("content").eq("emp", emp_name).eq("month", month_str).eq("year", int(year_val)).execute()
+    res = (
+        supabase.table("monthly_hours")
+        .select("content")
+        .eq("emp", emp_name)
+        .eq("month", month_str)
+        .eq("year", int(year_val))
+        .limit(1)
+        .execute()
+    )
     if res.data and len(res.data) > 0:
       data = json.loads(res.data[0]["content"])
       return pd.DataFrame(data)
-  except:
+  except Exception:
     pass
-  
-  days_data = []
-  for day in range(1, 32):
-    days_data.append(
-        {
-            "Datum": str(day),
-            "Ort": "",
-            "Beginn": "",
-            "Ende": "",
-            "Pause": "",
-            "Arbeitszeit (abzgl. Pause)": 0.0,
-        }
-    )
+
+  days_data = [
+      {
+          "Datum": str(day),
+          "Ort": "",
+          "Beginn": "",
+          "Ende": "",
+          "Pause": "",
+          "Arbeitszeit (abzgl. Pause)": 0.0,
+      }
+      for day in range(1, 32)
+  ]
   return pd.DataFrame(days_data)
 
 
 def save_employee_month_hours(emp_name, month_str, year_val, df):
   try:
     content = json.dumps(df.to_dict(orient="list"), ensure_ascii=False)
-    supabase.table("monthly_hours").upsert({
-        "emp": emp_name,
-        "month": month_str,
-        "year": int(year_val),
-        "content": content
-    }).execute()
+    supabase.table("monthly_hours").upsert(
+        {
+            "emp": emp_name,
+            "month": month_str,
+            "year": int(year_val),
+            "content": content,
+        }
+    ).execute()
   except Exception as e:
     st.error(f"خطأ في الحفظ الشهري: {e}")
 
 
 def load_daily_emp_hours(emp_name, month_str, year_val):
   try:
-    res = supabase.table("daily_hours").select("content").eq("emp", emp_name).eq("month", month_str).eq("year", int(year_val)).execute()
+    res = (
+        supabase.table("daily_hours")
+        .select("content")
+        .eq("emp", emp_name)
+        .eq("month", month_str)
+        .eq("year", int(year_val))
+        .limit(1)
+        .execute()
+    )
     if res.data and len(res.data) > 0:
       data = json.loads(res.data[0]["content"])
-      df = pd.DataFrame(data)
-      
-      # استبدال أي قيم None أو NaN بنصوص فارغة
-      df = df.fillna("")
-      
-      # معالجة العمود القديم (Pause) إن وجد ونقله إلى Pause 1
+      df = pd.DataFrame(data).fillna("")
+
       if "Pause" in df.columns:
         for idx, val in enumerate(df["Pause"]):
           if str(val).strip() not in ["", "None", "nan"]:
@@ -256,49 +345,36 @@ def load_daily_emp_hours(emp_name, month_str, year_val):
               df.loc[idx, "Pause 1"] = val
         df = df.drop(columns=["Pause"])
 
-      # التأكد من وجود كافة الأعمدة المطلوبة
       for i in range(1, 4):
-        if f"Pause {i}" not in df.columns:
-          df[f"Pause {i}"] = ""
-        if f"Hrs{i}" not in df.columns:
-          df[f"Hrs{i}"] = ""
-        if f"Ort {i}" not in df.columns:
-          df[f"Ort {i}"] = ""
-        if f"Beginn {i}" not in df.columns:
-          df[f"Beginn {i}"] = ""
-        if f"Ende {i}" not in df.columns:
-          df[f"Ende {i}"] = ""
-
-      # تنظيف أعمدة الأماكن من كلمة None
-      for i in range(1, 4):
+        for col_prefix in ["Pause ", "Hrs", "Ort ", "Beginn ", "Ende "]:
+          col_name = f"{col_prefix}{i}" if col_prefix != "Hrs" else f"Hrs{i}"
+          if col_name not in df.columns:
+            df[col_name] = ""
         df[f"Ort {i}"] = df[f"Ort {i}"].replace(["None", "nan", None], "")
 
       cols_order = [
-          "Datum", 
+          "Datum",
           "Ort 1", "Beginn 1", "Ende 1", "Pause 1", "Hrs1",
           "Ort 2", "Beginn 2", "Ende 2", "Pause 2", "Hrs2",
           "Ort 3", "Beginn 3", "Ende 3", "Pause 3", "Hrs3",
-          "Gesamtstunden"
+          "Gesamtstunden",
       ]
       existing_cols = [c for c in cols_order if c in df.columns]
       other_cols = [c for c in df.columns if c not in existing_cols]
-      df = df[existing_cols + other_cols]
-      
-      return df
-  except:
+      return df[existing_cols + other_cols]
+  except Exception:
     pass
-  
-  days_data = []
-  for day in range(1, 32):
-    days_data.append(
-        {
-            "Datum": str(day),
-            "Ort 1": "", "Beginn 1": "", "Ende 1": "", "Pause 1": "", "Hrs1": "",
-            "Ort 2": "", "Beginn 2": "", "Ende 2": "", "Pause 2": "", "Hrs2": "",
-            "Ort 3": "", "Beginn 3": "", "Ende 3": "", "Pause 3": "", "Hrs3": "",
-            "Gesamtstunden": 0.0,
-        }
-    )
+
+  days_data = [
+      {
+          "Datum": str(day),
+          "Ort 1": "", "Beginn 1": "", "Ende 1": "", "Pause 1": "", "Hrs1": "",
+          "Ort 2": "", "Beginn 2": "", "Ende 2": "", "Pause 2": "", "Hrs2": "",
+          "Ort 3": "", "Beginn 3": "", "Ende 3": "", "Pause 3": "", "Hrs3": "",
+          "Gesamtstunden": 0.0,
+      }
+      for day in range(1, 32)
+  ]
   return pd.DataFrame(days_data)
 
 
@@ -306,34 +382,42 @@ def save_daily_emp_hours(emp_name, month_str, year_val, df):
   try:
     clean_df = df.fillna("")
     content = json.dumps(clean_df.to_dict(orient="list"), ensure_ascii=False)
-    supabase.table("daily_hours").upsert({
-        "emp": emp_name,
-        "month": month_str,
-        "year": int(year_val),
-        "content": content
-    }).execute()
-    st.success("Erfolgreich gespeichert!")
+    supabase.table("daily_hours").upsert(
+        {
+            "emp": emp_name,
+            "month": month_str,
+            "year": int(year_val),
+            "content": content,
+        }
+    ).execute()
   except Exception as e:
     st.error(f"خطأ في حفظ الساعات اليومية: {e}")
 
 
 def load_tickets_data(month_str, year_val):
   try:
-    res = supabase.table("tickets_data").select("content").eq("month", month_str).eq("year", int(year_val)).execute()
+    res = (
+        supabase.table("tickets_data")
+        .select("content")
+        .eq("month", month_str)
+        .eq("year", int(year_val))
+        .limit(1)
+        .execute()
+    )
     if res.data and len(res.data) > 0:
       data = json.loads(res.data[0]["content"])
       return pd.DataFrame(data)
-  except:
+  except Exception:
     pass
-  
+
   tickets_rows = []
   month_map = {
       "Januar": 1, "Februar": 2, "März": 3, "April": 4, "Mai": 5, "Juni": 6,
-      "Juli": 7, "August": 8, "September": 9, "Oktober": 10, "November": 11, "Dezember": 12
+      "Juli": 7, "August": 8, "September": 9, "Oktober": 10, "November": 11, "Dezember": 12,
   }
   m_num = month_map.get(month_str, 10)
   days_in_m = pd.Period(f"{year_val}-{m_num}").days_in_month
-  
+
   for day in range(1, days_in_m + 1):
     tickets_rows.append({
         "Datum": str(day),
@@ -342,7 +426,7 @@ def load_tickets_data(month_str, year_val):
         "Beginn": "",
         "Ende": "",
         "Bemerkung": "",
-        "Netto-Stunden": 0.0
+        "Netto-Stunden": 0.0,
     })
   return pd.DataFrame(tickets_rows)
 
@@ -350,18 +434,20 @@ def load_tickets_data(month_str, year_val):
 def save_tickets_data(month_str, year_val, df):
   try:
     content = json.dumps(df.to_dict(orient="list"), ensure_ascii=False)
-    supabase.table("tickets_data").upsert({
-        "month": month_str,
-        "year": int(year_val),
-        "content": content
-    }).execute()
+    supabase.table("tickets_data").upsert(
+        {
+            "month": month_str,
+            "year": int(year_val),
+            "content": content,
+        }
+    ).execute()
   except Exception as e:
     st.error(f"خطأ في حفظ التذاكر: {e}")
 
 
 months_list_de = [
     "Januar", "Februar", "März", "April", "Mai", "Juni",
-    "Juli", "August", "September", "Oktober", "November", "Dezember"
+    "Juli", "August", "September", "Oktober", "November", "Dezember",
 ]
 years_list = [2024, 2025, 2026, 2027, 2028, 2029, 2030]
 
@@ -371,6 +457,160 @@ current_month_de = months_list_de[now.month - 1]
 
 default_year_index = years_list.index(current_year_val) if current_year_val in years_list else 2
 default_month_index = months_list_de.index(current_month_de)
+
+
+@st.cache_data(ttl=120)
+def load_all_city_places():
+  """جلب كل روابط المدن والأماكن دفعة واحدة مع كاش سريع."""
+  try:
+    res = supabase.table("city_places").select("city, place").execute()
+    return res.data if res.data else []
+  except Exception:
+    return []
+
+
+def get_places_by_city(city_name):
+  """جلب الأماكن المرتبطة بمدينة معينة بسرعة من الكاش."""
+  if not city_name:
+    return []
+  clean_c = str(city_name).strip().lower()
+  rows = load_all_city_places()
+  return sorted({
+      str(r["place"]).strip()
+      for r in rows
+      if str(r.get("city") or "").strip().lower() == clean_c and r.get("place")
+  })
+
+
+def get_cities_by_place(place_name):
+  """جلب المدن المرتبطة بمكان معين بسرعة من الكاش."""
+  if not place_name:
+    return []
+  clean_p = str(place_name).strip().lower()
+  rows = load_all_city_places()
+  return [
+      str(r["city"]).strip()
+      for r in rows
+      if str(r.get("place") or "").strip().lower() == clean_p and r.get("city")
+  ]
+
+
+def assign_places_to_city(target_places, city_name):
+  """ربط عدة أماكن بمدينة واحدة دفعة واحدة."""
+  clean_c = str(city_name or "").strip()
+  clean_places = sorted({str(p).strip() for p in (target_places or []) if str(p).strip()})
+  if not clean_c or not clean_places:
+    return
+  try:
+    payload = [{"city": clean_c, "place": p} for p in clean_places]
+    supabase.table("city_places").upsert(payload, on_conflict="city,place").execute()
+    load_all_city_places.clear()
+  except Exception:
+    pass
+
+
+def remove_places_from_city(places_to_remove, city_name):
+  """إلغاء ربط عدة أماكن من مدينة واحدة دفعة واحدة."""
+  clean_c = str(city_name or "").strip()
+  clean_places = [str(p).strip() for p in (places_to_remove or []) if str(p).strip()]
+  if not clean_c or not clean_places:
+    return
+  try:
+    supabase.table("city_places").delete().eq("city", clean_c).in_("place", clean_places).execute()
+    load_all_city_places.clear()
+  except Exception:
+    pass
+
+
+def assign_place_to_cities(place_name, target_cities):
+  """ربط مكان واحد بعدة مدن دفعة واحدة."""
+  clean_p = str(place_name or "").strip()
+  clean_cities = sorted({str(c).strip() for c in (target_cities or []) if str(c).strip()})
+  if not clean_p or not clean_cities:
+    return
+  try:
+    payload = [{"city": c, "place": clean_p} for c in clean_cities]
+    supabase.table("city_places").upsert(payload, on_conflict="city,place").execute()
+    load_all_city_places.clear()
+  except Exception:
+    pass
+
+
+def remove_place_from_cities(place_name, cities_to_remove):
+  """إلغاء ربط مكان واحد من عدة مدن دفعة واحدة."""
+  clean_p = str(place_name or "").strip()
+  clean_cities = [str(c).strip() for c in (cities_to_remove or []) if str(c).strip()]
+  if not clean_p or not clean_cities:
+    return
+  try:
+    supabase.table("city_places").delete().eq("place", clean_p).in_("city", clean_cities).execute()
+    load_all_city_places.clear()
+  except Exception:
+    pass
+
+
+# ضعي هذا الكود بجانب الدوال المساعدة مثل load_cities() وقبل بداية الصفحات (if page == ...)
+
+
+def get_emp_month_max_hours(
+    emp_name, month_name, year_int, fallback_default=0.0
+):
+  e_clean = str(emp_name or "").strip()
+  m_clean = str(month_name or "").strip()
+  if not e_clean or not m_clean:
+    return float(fallback_default or 0.0)
+
+  try:
+    res = (
+        supabase.table("employee_monthly_hours")
+        .select("max_hours")
+        .eq("emp_name", e_clean)
+        .eq("month", m_clean)
+        .eq("year", int(year_int))
+        .limit(1)
+        .execute()
+    )
+    if res.data and res.data[0].get("max_hours") is not None:
+      return float(res.data[0]["max_hours"])
+  except Exception:
+    pass
+
+  # إذا لم يُسجل للشهر بعد، نأخذ القيمة الافتراضية من جدول employees
+  try:
+    res_emp = (
+        supabase.table("employees")
+        .select("max_hours")
+        .eq("name", e_clean)
+        .limit(1)
+        .execute()
+    )
+    if res_emp.data and res_emp.data[0].get("max_hours") is not None:
+      return float(res_emp.data[0]["max_hours"])
+  except Exception:
+    pass
+
+  return float(fallback_default or 0.0)
+
+
+def upsert_emp_month_max_hours(emp_name, month_name, year_int, hours_val):
+  e_clean = str(emp_name or "").strip()
+  m_clean = str(month_name or "").strip()
+  if not e_clean or not m_clean:
+    return False
+  try:
+    supabase.table("employee_monthly_hours").upsert(
+        {
+            "emp_name": e_clean,
+            "month": m_clean,
+            "year": int(year_int),
+            "max_hours": float(hours_val),
+        },
+        on_conflict="emp_name,month,year",
+    ).execute()
+    return True
+  except Exception:
+    return False
+
 
 
 # ---------------------------------------------------------
@@ -392,6 +632,12 @@ if not is_arabic:
         "p7": "🎫 Einsatz-Tickets",
         "p8": "🚆 Zug-Fahrten (Züge)",
         "p9": "📦 Lager & Material",
+        "p10": "👕 Arbeitskleidung",
+        "p11": "📊 Gesamtübersicht Mitarbeiter",
+        "p12": "🚗 Fuhrparkverwaltung",
+        "p13": "🏥 Abwesenheitsverwaltung",
+        "p14": "⚠️ Beschwerdeverwaltung",
+        "p15": "🗓️ Clean & Care GmbH - Tagesplan & Jahreskalender",
         "emp_label": "Mitarbeiter wählen:",
         "month_label": "Monat auswählen:",
         "year_label": "Jahr auswählen:",
@@ -420,6 +666,13 @@ else:
         "p6": "📅 ملخص الأشهر (Monatsübersicht)",
         "p7": "🎫 تذاكر المهام (Einsatz-Tickets)",
         "p8": "🚆 جدول القطارات (Zug-Fahrten)",
+        "p9": "📦 Lager & Material",
+        "p10": "👕 Arbeitskleidung",
+        "p11": "📊 Gesamtübersicht Mitarbeiter",
+        "p12": "🚗 Fuhrparkverwaltung",
+        "p13": "🏥 Abwesenheitsverwaltung",
+        "p14": "⚠️ Beschwerdeverwaltung",
+        "p15": "🗓️ Clean & Care GmbH - Tagesplan & Jahreskalender",
         "emp_label": "Mitarbeiter wählen:",
         "month_label": "Monat auswählen:",
         "year_label": "Jahr auswählen:",
@@ -450,6 +703,12 @@ page = st.sidebar.radio(
         t["p7"],
         t["p8"],
         t["p9"],
+        t["p10"],
+        t["p11"],
+        t["p12"],
+        t["p13"],
+        t["p14"],
+        t["p15"],
     ],
 )
 
@@ -458,19 +717,34 @@ page = st.sidebar.radio(
 # دوال طباعة PDF باللغة الألمانية حصراً
 # ---------------------------------------------------------
 
+def _fmt_hrs_or_blank(val):
+  if val is None:
+    return ""
+  s = str(val).strip()
+  if s in ("", "None", "nan", "NaN"):
+    return ""
+  try:
+    num = float(s.replace(",", "."))
+    if num == 0.0:
+      return ""
+    return f"{num:.2f}"
+  except Exception:
+    return s
+
+
 def generate_employee_pdf(emp_name, month_str, year_val, df, total_hours):
   buffer = io.BytesIO()
   doc = SimpleDocTemplate(buffer, pagesize=A4, rightMargin=30, leftMargin=30, topMargin=30, bottomMargin=30)
   elements = []
   styles = getSampleStyleSheet()
   title_style = ParagraphStyle('TitleStyle', parent=styles['Heading1'], fontSize=14, leading=18, textColor=colors.HexColor("#111111"))
-  
+
   elements.append(Paragraph("<b>CLEAN & CARE GmbH</b>", title_style))
   elements.append(Paragraph("Am Messezentrum 6, 5020 Salzburg", styles['Normal']))
   elements.append(Spacer(1, 15))
   elements.append(Paragraph(f"<b>Mitarbeiter:</b> {emp_name} &nbsp;&nbsp;&nbsp;&nbsp;&nbsp;&nbsp; <b>Monat:</b> {month_str} {year_val}", styles['Normal']))
   elements.append(Spacer(1, 15))
-  
+
   table_data = [["Datum", "Ort", "Beginn", "Ende", "Pause", "Arbeitszeit (abzgl. Pause)"]]
   for _, row in df.iterrows():
     table_data.append([
@@ -479,10 +753,10 @@ def generate_employee_pdf(emp_name, month_str, year_val, df, total_hours):
         str(row["Beginn"] if pd.notna(row["Beginn"]) else ""),
         str(row["Ende"] if pd.notna(row["Ende"]) else ""),
         str(row["Pause"] if pd.notna(row["Pause"]) else ""),
-        str(row["Arbeitszeit (abzgl. Pause)"])
+        _fmt_hrs_or_blank(row.get("Arbeitszeit (abzgl. Pause)", ""))
     ])
   table_data.append(["Summe:", "", "", "", "", f"{total_hours:.2f} St."])
-  
+
   t_pdf = Table(table_data, colWidths=[50, 100, 70, 70, 70, 180])
   t_pdf.setStyle(TableStyle([
       ('BACKGROUND', (0, 0), (-1, 0), colors.HexColor("#e0e0e0")),
@@ -495,7 +769,6 @@ def generate_employee_pdf(emp_name, month_str, year_val, df, total_hours):
       ('GRID', (0, -1), (-1, -1), 1, colors.HexColor("#000000")),
   ]))
   elements.append(t_pdf)
-  # إضافة مسافة وفراغ التوقيعات في نهاية الـ PDF
   elements.append(Spacer(1, 20))
   signature_data = [
       ["________________________________________", "________________________________________"],
@@ -521,31 +794,31 @@ def generate_daily_pdf(emp_name, month_str, year_val, df, total_hours):
   elements = []
   styles = getSampleStyleSheet()
   title_style = ParagraphStyle('TitleStyle', parent=styles['Heading1'], fontSize=13, leading=16, textColor=colors.HexColor("#111111"))
-  
+
   elements.append(Paragraph("<b>CLEAN & CARE GmbH - Tägliche Arbeitszeiten</b>", title_style))
   elements.append(Paragraph("Am Messezentrum 6, 5020 Salzburg", styles['Normal']))
   elements.append(Spacer(1, 10))
   elements.append(Paragraph(f"<b>Mitarbeiter:</b> {emp_name} &nbsp;&nbsp;&nbsp;&nbsp;&nbsp;&nbsp; <b>Monat:</b> {month_str} {year_val}", styles['Normal']))
   elements.append(Spacer(1, 10))
-  
-  # أعمدة الجدول المحدثة لتشمل الاستراحة لكل مكان
-  table_data = [["Tag", "Ort 1", "Std 1", "Pause 1", "Ort 2", "Std 2", "Pause 2", "Ort 3", "Std 3", "Pause 3", "Gesamt"]]
+
+  table_data = [["Tag", "Ort 1", "Std 1", "Pause 1", "Ort 2", "Std 2", "Pause 2", "Ort 3", "Std 3", "Pause 3", "Ort 4", "Std 4", "Pause 4", "Gesamt"]]
   for _, row in df.iterrows():
     table_data.append([
         str(row["Datum"]),
-        str(row["Ort 1"] if pd.notna(row["Ort 1"]) else ""), str(row.get("Hrs1", "")), str(row.get("Pause 1", "")),
-        str(row["Ort 2"] if pd.notna(row["Ort 2"]) else ""), str(row.get("Hrs2", "")), str(row.get("Pause 2", "")),
-        str(row["Ort 3"] if pd.notna(row["Ort 3"]) else ""), str(row.get("Hrs3", "")), str(row.get("Pause 3", "")),
-        str(row["Gesamtstunden"])
+        str(row["Ort 1"] if pd.notna(row.get("Ort 1")) else ""), _fmt_hrs_or_blank(row.get("Hrs1", "")), str(row.get("Pause 1", "")),
+        str(row["Ort 2"] if pd.notna(row.get("Ort 2")) else ""), _fmt_hrs_or_blank(row.get("Hrs2", "")), str(row.get("Pause 2", "")),
+        str(row["Ort 3"] if pd.notna(row.get("Ort 3")) else ""), _fmt_hrs_or_blank(row.get("Hrs3", "")), str(row.get("Pause 3", "")),
+        str(row["Ort 4"] if pd.notna(row.get("Ort 4")) else ""), _fmt_hrs_or_blank(row.get("Hrs4", "")), str(row.get("Pause 4", "")),
+        _fmt_hrs_or_blank(row.get("Gesamtstunden", ""))
     ])
-  table_data.append(["Summe:", "", "", "", "", "", "", "", "", "", f"{total_hours:.2f} St."])
-  
-  t_pdf = Table(table_data, colWidths=[25, 75, 35, 45, 75, 35, 45, 75, 35, 45, 55])
+  table_data.append(["Summe:", "", "", "", "", "", "", "", "", "", "", "", "", f"{total_hours:.2f} St."])
+
+  t_pdf = Table(table_data, colWidths=[22, 62, 28, 36, 62, 28, 36, 62, 28, 36, 62, 28, 36, 48])
   t_pdf.setStyle(TableStyle([
       ('BACKGROUND', (0, 0), (-1, 0), colors.HexColor("#e0e0e0")),
       ('ALIGN', (0, 0), (-1, -1), 'CENTER'),
       ('FONTNAME', (0, 0), (-1, 0), 'Helvetica-Bold'),
-      ('FONTSIZE', (0, 0), (-1, -1), 7),
+      ('FONTSIZE', (0, 0), (-1, -1), 6.5),
       ('BOTTOMPADDING', (0, 0), (-1, 0), 4),
       ('GRID', (0, 0), (-1, -2), 0.5, colors.HexColor("#666666")),
       ('BACKGROUND', (0, -1), (-1, -1), colors.HexColor("#f0f0f0")),
@@ -557,32 +830,115 @@ def generate_daily_pdf(emp_name, month_str, year_val, df, total_hours):
   buffer.seek(0)
   return buffer.getvalue()
 
+
 def generate_single_location_pdf(place_name, month_str, year_val, df, total_hours):
+  from datetime import date
+
   buffer = io.BytesIO()
   doc = SimpleDocTemplate(buffer, pagesize=A4, rightMargin=30, leftMargin=30, topMargin=30, bottomMargin=30)
   elements = []
   styles = getSampleStyleSheet()
   title_style = ParagraphStyle('TitleStyle', parent=styles['Heading1'], fontSize=14, leading=18, textColor=colors.HexColor("#111111"))
-  
+
   elements.append(Paragraph("<b>CLEAN & CARE GmbH - Objekt-Stundenbericht</b>", title_style))
   elements.append(Paragraph("Am Messezentrum 6, 5020 Salzburg", styles['Normal']))
   elements.append(Spacer(1, 15))
   elements.append(Paragraph(f"<b>Objekt / Ort:</b> {place_name} &nbsp;&nbsp;&nbsp;&nbsp;&nbsp;&nbsp; <b>Monat:</b> {month_str} {year_val}", styles['Normal']))
   elements.append(Spacer(1, 15))
-  
-  table_data = [["Tag (Datum)", "Stunden"]]
+
+  month_map = {
+      "Januar": 1, "Februar": 2, "März": 3, "April": 4, "Mai": 5, "Juni": 6,
+      "Juli": 7, "August": 8, "September": 9, "Oktober": 10, "November": 11, "Dezember": 12
+  }
+  weekday_short_de = ["Mo", "Di", "Mi", "Do", "Fr", "Sa", "So"]
+
+  def _easter_sunday(y_num: int) -> date:
+    a = y_num % 19
+    b = y_num // 100
+    c = y_num % 100
+    d = b // 4
+    e = b % 4
+    f = (b + 8) // 25
+    g = (b - f + 1) // 3
+    h = (19 * a + b - d - g + 15) % 30
+    i = c // 4
+    k = c % 4
+    l = (32 + 2 * e + 2 * i - h - k) % 7
+    m = (a + 11 * h + 22 * l) // 451
+    month = (h + l - 7 * m + 114) // 31
+    day = ((h + l - 7 * m + 114) % 31) + 1
+    return date(y_num, month, day)
+
+  def _at_holidays(y_num: int) -> set:
+    easter = _easter_sunday(y_num)
+    return {
+        date(y_num, 1, 1),
+        date(y_num, 1, 6),
+        easter + timedelta(days=1),
+        date(y_num, 5, 1),
+        easter + timedelta(days=39),
+        easter + timedelta(days=50),
+        easter + timedelta(days=60),
+        date(y_num, 8, 15),
+        date(y_num, 10, 26),
+        date(y_num, 11, 1),
+        date(y_num, 12, 8),
+        date(y_num, 12, 25),
+        date(y_num, 12, 26),
+    }
+
+  m_num = month_map.get(month_str, 10)
+  y_int = int(year_val)
+  holidays_set = _at_holidays(y_int)
+
+  sunday_holiday_hrs = 0.0
+  other_days_hrs = 0.0
+
+  table_data = [["Tag", "Wochentag", "Stunden"]]
   for _, row in df.iterrows():
-    table_data.append([str(row["Tag"]), str(row["Stunden"])])
-  table_data.append(["Gesamtsumme:", f"{total_hours:.2f} St."])
-  
-  t_pdf = Table(table_data, colWidths=[250, 200])
+    tag_str = str(row.get("Tag", "")).strip()
+    hrs_val = float(pd.to_numeric(row.get("Stunden", 0.0), errors="coerce") or 0.0)
+
+    wd_str = str(row.get("Wochentag", "")).strip()
+    is_sun_or_hol = False
+
+    try:
+      day_int = int(float(tag_str))
+      dt_obj = date(y_int, m_num, day_int)
+      if not wd_str:
+        wd_str = weekday_short_de[dt_obj.weekday()]
+      is_sun_or_hol = (dt_obj.weekday() == 6) or (dt_obj in holidays_set)
+    except Exception:
+      if not wd_str:
+        wd_str = "-"
+      if wd_str == "So":
+        is_sun_or_hol = True
+
+    if is_sun_or_hol:
+      sunday_holiday_hrs += hrs_val
+    else:
+      other_days_hrs += hrs_val
+
+    table_data.append([tag_str, wd_str, _fmt_hrs_or_blank(hrs_val)])
+
+  sunday_holiday_hrs = round(sunday_holiday_hrs, 2)
+  other_days_hrs = round(other_days_hrs, 2)
+
+  table_data.append(["Sonntag & Feiertage (AT):", "", f"{sunday_holiday_hrs:.2f} St."])
+  table_data.append(["Übrige Tage:", "", f"{other_days_hrs:.2f} St."])
+  table_data.append(["Gesamtsumme:", "", f"{total_hours:.2f} St."])
+
+  t_pdf = Table(table_data, colWidths=[120, 130, 200])
   t_pdf.setStyle(TableStyle([
       ('BACKGROUND', (0, 0), (-1, 0), colors.HexColor("#e0e0e0")),
       ('ALIGN', (0, 0), (-1, -1), 'CENTER'),
       ('FONTNAME', (0, 0), (-1, 0), 'Helvetica-Bold'),
       ('BOTTOMPADDING', (0, 0), (-1, 0), 6),
-      ('GRID', (0, 0), (-1, -2), 0.5, colors.HexColor("#666666")),
-      ('BACKGROUND', (0, -1), (-1, -1), colors.HexColor("#f0f0f0")),
+      ('GRID', (0, 0), (-1, -4), 0.5, colors.HexColor("#666666")),
+      ('BACKGROUND', (0, -3), (-1, -2), colors.HexColor("#f7f7f7")),
+      ('FONTNAME', (0, -3), (-1, -2), 'Helvetica-Bold'),
+      ('GRID', (0, -3), (-1, -2), 0.5, colors.HexColor("#666666")),
+      ('BACKGROUND', (0, -1), (-1, -1), colors.HexColor("#e8e8e8")),
       ('FONTNAME', (0, -1), (-1, -1), 'Helvetica-Bold'),
       ('GRID', (0, -1), (-1, -1), 1, colors.HexColor("#000000")),
   ]))
@@ -598,18 +954,18 @@ def generate_place_pdf(place_name, month_str, year_val, df, total_hours):
   elements = []
   styles = getSampleStyleSheet()
   title_style = ParagraphStyle('TitleStyle', parent=styles['Heading1'], fontSize=14, leading=18, textColor=colors.HexColor("#111111"))
-  
+
   elements.append(Paragraph("<b>CLEAN & CARE GmbH - Ort-Stundenbericht</b>", title_style))
   elements.append(Paragraph("Am Messezentrum 6, 5020 Salzburg", styles['Normal']))
   elements.append(Spacer(1, 15))
   elements.append(Paragraph(f"<b>Ort:</b> {place_name} &nbsp;&nbsp;&nbsp;&nbsp;&nbsp;&nbsp; <b>Monat:</b> {month_str} {year_val}", styles['Normal']))
   elements.append(Spacer(1, 15))
-  
+
   table_data = [["Mitarbeiter", "Stunden"]]
   for _, row in df.iterrows():
-    table_data.append([str(row["Mitarbeiter"]), str(row["Stunden"])])
+    table_data.append([str(row["Mitarbeiter"]), _fmt_hrs_or_blank(row.get("Stunden", ""))])
   table_data.append(["Gesamtsumme:", f"{total_hours:.2f} St."])
-  
+
   t_pdf = Table(table_data, colWidths=[250, 200])
   t_pdf.setStyle(TableStyle([
       ('BACKGROUND', (0, 0), (-1, 0), colors.HexColor("#e0e0e0")),
@@ -633,18 +989,18 @@ def generate_summary_pdf(month_str, year_val, df, total_hours):
   elements = []
   styles = getSampleStyleSheet()
   title_style = ParagraphStyle('TitleStyle', parent=styles['Heading1'], fontSize=14, leading=18, textColor=colors.HexColor("#111111"))
-  
+
   elements.append(Paragraph("<b>CLEAN & CARE GmbH - Monatsübersicht</b>", title_style))
   elements.append(Paragraph("Am Messezentrum 6, 5020 Salzburg", styles['Normal']))
   elements.append(Spacer(1, 15))
   elements.append(Paragraph(f"<b>Monat:</b> {month_str} {year_val}", styles['Normal']))
   elements.append(Spacer(1, 15))
-  
+
   table_data = [["Mitarbeiter", "Gesamtstunden"]]
   for _, row in df.iterrows():
-    table_data.append([str(row["Mitarbeiter"]), str(row["Gesamtstunden"])])
+    table_data.append([str(row["Mitarbeiter"]), _fmt_hrs_or_blank(row.get("Gesamtstunden", ""))])
   table_data.append(["Gesamtsumme:", f"{total_hours:.2f} St."])
-  
+
   t_pdf = Table(table_data, colWidths=[250, 200])
   t_pdf.setStyle(TableStyle([
       ('BACKGROUND', (0, 0), (-1, 0), colors.HexColor("#e0e0e0")),
@@ -664,66 +1020,322 @@ def generate_summary_pdf(month_str, year_val, df, total_hours):
 
 def generate_tickets_pdf(month_str, year_val, df, total_hours):
   buffer = io.BytesIO()
-  doc = SimpleDocTemplate(buffer, pagesize=A4, rightMargin=30, leftMargin=30, topMargin=30, bottomMargin=30)
+  doc = SimpleDocTemplate(
+      buffer,
+      pagesize=A4,
+      rightMargin=30,
+      leftMargin=30,
+      topMargin=30,
+      bottomMargin=30,
+  )
   elements = []
   styles = getSampleStyleSheet()
-  title_style = ParagraphStyle('TitleStyle', parent=styles['Heading1'], fontSize=14, leading=18, textColor=colors.HexColor("#111111"))
-  
-  elements.append(Paragraph("<b>CLEAN & CARE GmbH - Einsatz-Tickets Bericht</b>", title_style))
-  elements.append(Paragraph("Am Messezentrum 6, 5020 Salzburg", styles['Normal']))
+
+  title_style = ParagraphStyle(
+      'TitleStyle',
+      parent=styles['Heading1'],
+      fontName=PDF_FONT_NAME,
+      fontSize=14,
+      leading=18,
+      textColor=colors.HexColor("#111111"),
+  )
+  normal_ar_style = ParagraphStyle(
+      'NormalAr',
+      parent=styles['Normal'],
+      fontName=PDF_FONT_NAME,
+      fontSize=10,
+      leading=13,
+  )
+
+  elements.append(Paragraph(shape_ar("CLEAN & CARE GmbH - Einsatz-Tickets Bericht"), title_style))
+  elements.append(Paragraph(shape_ar("Am Messezentrum 6, 5020 Salzburg"), normal_ar_style))
   elements.append(Spacer(1, 15))
-  elements.append(Paragraph(f"<b>Monat:</b> {month_str} {year_val}", styles['Normal']))
+  elements.append(Paragraph(shape_ar(f"Monat: {month_str} {year_val}"), normal_ar_style))
   elements.append(Spacer(1, 15))
-  
-  table_data = [["Nr.", "Ticket", "Beginn", "Ende", "Bemerkung", "Stunden"]]
-  
+
+  headers = [shape_ar(h) for h in ["Nr.", "Ticket", "Beginn", "Ende", "Bemerkung", "Stunden"]]
+  table_data = [headers]
+
   row_counter = 1
   for _, row in df.iterrows():
     for i in range(1, 5):
       b_str = str(row.get(f"T{i}_Beginn", "")).strip()
       e_str = str(row.get(f"T{i}_Ende", "")).strip()
-      bem_str = str(row.get(f"T{i}_Bemerkung", "")).strip()
-      
-      if b_str and e_str and b_str != "nan" and e_str != "nan":
+      bem_raw = row.get(f"T{i}_Bemerkung", "")
+      bem_str = "" if pd.isna(bem_raw) or str(bem_raw).strip().lower() in ("nan", "none") else str(bem_raw).strip()
+
+      if b_str and e_str and b_str.lower() != "nan" and e_str.lower() != "nan":
         net_h = 0.0
         for fmt in ("%H:%M", "%H.%M", "%H"):
           try:
             t1 = datetime.strptime(b_str.replace(".", ":"), fmt)
             t2 = datetime.strptime(e_str.replace(".", ":"), fmt)
+            if t2 < t1:
+              t2 += timedelta(days=1)
             gh = (t2 - t1).total_seconds() / 3600
             if gh > 0:
               net_h = gh
             break
-          except:
+          except Exception:
             continue
-        
+
+        hrs_cell = f"{_fmt_hrs_or_blank(net_h)} St." if net_h > 0 else ""
         table_data.append([
             str(row_counter),
-            f"Ticket {i}",
-            b_str,
-            e_str,
-            bem_str,
-            f"{net_h:.2f} St."
+            shape_ar(f"Ticket {i}"),
+            shape_ar(b_str),
+            shape_ar(e_str),
+            shape_ar(bem_str),
+            shape_ar(hrs_cell),
         ])
         row_counter += 1
 
-  table_data.append(["Summe:", "", "", "", "", f"{total_hours:.2f} St."])
-  
+  table_data.append([
+      shape_ar("Summe:"),
+      "",
+      "",
+      "",
+      "",
+      shape_ar(f"{total_hours:.2f} St."),
+  ])
+
   t_pdf = Table(table_data, colWidths=[35, 60, 65, 65, 175, 100])
   t_pdf.setStyle(TableStyle([
       ('BACKGROUND', (0, 0), (-1, 0), colors.HexColor("#e0e0e0")),
       ('ALIGN', (0, 0), (-1, -1), 'CENTER'),
-      ('FONTNAME', (0, 0), (-1, 0), 'Helvetica-Bold'),
+      ('VALIGN', (0, 0), (-1, -1), 'MIDDLE'),
+      ('FONTNAME', (0, 0), (-1, -1), PDF_FONT_NAME),
+      ('FONTSIZE', (0, 0), (-1, -1), 8.5),
       ('BOTTOMPADDING', (0, 0), (-1, 0), 6),
       ('GRID', (0, 0), (-1, -2), 0.5, colors.HexColor("#666666")),
       ('BACKGROUND', (0, -1), (-1, -1), colors.HexColor("#f0f0f0")),
-      ('FONTNAME', (0, -1), (-1, -1), 'Helvetica-Bold'),
       ('GRID', (0, -1), (-1, -1), 1, colors.HexColor("#000000")),
   ]))
   elements.append(t_pdf)
   doc.build(elements)
   buffer.seek(0)
   return buffer.getvalue()
+
+
+#-----------------------------------------------
+#----train--------------------------------------
+#---------------------------------------------
+
+def generate_trains_pdf(emp_name, city_name, month_str, year_val, trains_df, total_hours):
+  buffer = io.BytesIO()
+  page_w, page_h = landscape(A4)
+  top_m, bot_m, left_m, right_m = 14, 14, 14, 14
+
+  doc = SimpleDocTemplate(
+      buffer,
+      pagesize=landscape(A4),
+      rightMargin=right_m,
+      leftMargin=left_m,
+      topMargin=top_m,
+      bottomMargin=bot_m,
+  )
+  elements = []
+  styles = getSampleStyleSheet()
+
+  company_style = ParagraphStyle(
+      'TrainsCompanyHeader',
+      parent=styles['Heading1'],
+      fontSize=12,
+      leading=14,
+      textColor=colors.HexColor("#111111"),
+  )
+
+  elements.append(Paragraph("<b>CLEAN &amp; CARE GmbH</b>", company_style))
+  elements.append(Spacer(1, 4))
+  elements.append(
+      Paragraph(
+          f"<b>Mitarbeiter:</b> {emp_name} &nbsp;&nbsp;&nbsp; <b>Stadt:</b> {city_name} &nbsp;&nbsp;&nbsp; <b>Monat:</b> {month_str} {int(year_val)}",
+          styles['Normal'],
+      )
+  )
+  elements.append(Spacer(1, 6))
+
+  # إبقاء الأعمدة الفعالة في جدول القطارات فقط
+  preferred_cols = ["Datum"]
+  for i in range(1, 6):
+    for prefix in ("Zug", "Von", "Bis"):
+      col_n = f"{prefix} {i}"
+      if trains_df is not None and col_n in trains_df.columns:
+        preferred_cols.append(col_n)
+  if trains_df is not None and "Gesamtstunden" in trains_df.columns:
+    preferred_cols.append("Gesamtstunden")
+
+  cols = preferred_cols if len(preferred_cols) > 1 else ["Datum", "Gesamtstunden"]
+  table_data = [cols]
+
+  if trains_df is not None and not trains_df.empty:
+    for _, r in trains_df.iterrows():
+      row_vals = []
+      row_has_data = False
+      for c in cols:
+        val = r.get(c, "")
+        if c == "Datum":
+          s_val = "" if pd.isna(val) else str(val).strip()
+          row_vals.append(s_val)
+        elif c == "Gesamtstunden" or str(c).startswith("Hrs"):
+          num_v = pd.to_numeric(val, errors="coerce")
+          if pd.isna(num_v) or float(num_v) <= 0:
+            row_vals.append("")
+          else:
+            row_vals.append(f"{float(num_v):.2f}")
+            row_has_data = True
+        else:
+          s_val = "" if pd.isna(val) else str(val).strip()
+          if s_val.lower() in ("nan", "none", "0", "0.0", "0.00"):
+            s_val = ""
+          if s_val:
+            row_has_data = True
+          row_vals.append(s_val)
+
+      if row_has_data:
+        table_data.append(row_vals)
+
+  sum_row = [""] * len(cols)
+  sum_row[0] = "Gesamt:"
+  sum_row[-1] = f"{float(total_hours or 0.0):.2f} St."
+  table_data.append(sum_row)
+
+  avail_w = page_w - left_m - right_m
+  col_w = max(32, avail_w / max(1, len(cols)))
+
+  header_and_meta_h = 44
+  avail_table_h = max(180, page_h - top_m - bot_m - header_and_meta_h)
+  total_rows_cnt = max(1, len(table_data))
+  row_h = min(16.5, max(10.5, avail_table_h / total_rows_cnt))
+  font_sz = 6.0 if len(cols) > 12 else 7.0
+
+  t_pdf = Table(table_data, colWidths=[col_w] * len(cols), rowHeights=[row_h] * total_rows_cnt)
+  t_pdf.setStyle(TableStyle([
+      ('BACKGROUND', (0, 0), (-1, 0), colors.HexColor("#e0e0e0")),
+      ('ALIGN', (0, 0), (-1, -1), 'CENTER'),
+      ('VALIGN', (0, 0), (-1, -1), 'MIDDLE'),
+      ('FONTNAME', (0, 0), (-1, 0), 'Helvetica-Bold'),
+      ('FONTSIZE', (0, 0), (-1, -1), font_sz),
+      ('LEFTPADDING', (0, 0), (-1, -1), 1.5),
+      ('RIGHTPADDING', (0, 0), (-1, -1), 1.5),
+      ('TOPPADDING', (0, 0), (-1, -1), 1),
+      ('BOTTOMPADDING', (0, 0), (-1, -1), 1),
+      ('GRID', (0, 0), (-1, -2), 0.5, colors.HexColor("#666666")),
+      ('BACKGROUND', (0, -1), (-1, -1), colors.HexColor("#f0f0f0")),
+      ('FONTNAME', (0, -1), (-1, -1), 'Helvetica-Bold'),
+      ('GRID', (0, -1), (-1, -1), 1, colors.HexColor("#000000")),
+  ]))
+  elements.append(t_pdf)
+
+  doc.build(elements)
+  buffer.seek(0)
+  return buffer.getvalue()
+
+
+#------------------------------------------------
+#--neu-------------------------------------------
+#------------------------------------------------
+
+
+def generate_dynamic_combo_pdf(emp_name, city_name, month_str, year_val, dyn_df, total_hours):
+  buffer = io.BytesIO()
+  page_w, page_h = landscape(A4)
+  top_m, bot_m, left_m, right_m = 14, 14, 14, 14
+
+  doc = SimpleDocTemplate(
+      buffer,
+      pagesize=landscape(A4),
+      rightMargin=right_m,
+      leftMargin=left_m,
+      topMargin=top_m,
+      bottomMargin=bot_m,
+  )
+  elements = []
+  styles = getSampleStyleSheet()
+
+  company_style = ParagraphStyle(
+      'CompanyOnlyHeader',
+      parent=styles['Heading1'],
+      fontSize=12,
+      leading=14,
+      textColor=colors.HexColor("#111111"),
+  )
+
+  elements.append(Paragraph("<b>CLEAN &amp; CARE GmbH</b>", company_style))
+  elements.append(Spacer(1, 4))
+  elements.append(
+      Paragraph(
+          f"<b>Mitarbeiter:</b> {emp_name} &nbsp;&nbsp;&nbsp; <b>Stadt:</b> {city_name} &nbsp;&nbsp;&nbsp; <b>Monat:</b> {month_str} {int(year_val)}",
+          styles['Normal'],
+      )
+  )
+  elements.append(Spacer(1, 6))
+
+  raw_cols = list(dyn_df.columns) if dyn_df is not None and not dyn_df.empty else ["Datum", "Gesamt"]
+  cols = [c for c in raw_cols if str(c).strip().lower() != "wochentag"]
+  if not cols:
+    cols = ["Datum", "Gesamt"]
+
+  table_data = [cols]
+
+  if dyn_df is not None and not dyn_df.empty:
+    for _, r in dyn_df.iterrows():
+      row_vals = []
+      for c in cols:
+        val = r.get(c, "")
+        if pd.isna(val) or str(val).strip() == "":
+          row_vals.append("")
+        elif str(c).startswith("Hrs") or str(c) == "Gesamt":
+          num_v = pd.to_numeric(val, errors="coerce")
+          if pd.isna(num_v) or float(num_v) <= 0:
+            row_vals.append("")
+          else:
+            row_vals.append(f"{float(num_v):.2f}")
+        else:
+          s_val = str(val).strip()
+          if s_val.lower() in ("nan", "none"):
+            s_val = ""
+          row_vals.append(s_val)
+      table_data.append(row_vals)
+
+  sum_row = [""] * len(cols)
+  sum_row[0] = "Gesamt:"
+  if len(cols) >= 2:
+    sum_row[-1] = f"{float(total_hours or 0.0):.2f} St."
+  table_data.append(sum_row)
+
+  avail_w = page_w - left_m - right_m
+  col_w = max(36, avail_w / max(1, len(cols)))
+
+  # حساب ارتفاع الصف لضمان احتواء الجدول كاملاً في صفحة واحدة
+  header_and_meta_h = 44
+  avail_table_h = max(200, page_h - top_m - bot_m - header_and_meta_h)
+  total_rows_cnt = max(1, len(table_data))
+  row_h = min(16.5, max(10.5, avail_table_h / total_rows_cnt))
+  font_sz = 6.5 if len(cols) > 10 else 7.5
+
+  t_pdf = Table(table_data, colWidths=[col_w] * len(cols), rowHeights=[row_h] * total_rows_cnt)
+  t_pdf.setStyle(TableStyle([
+      ('BACKGROUND', (0, 0), (-1, 0), colors.HexColor("#e0e0e0")),
+      ('ALIGN', (0, 0), (-1, -1), 'CENTER'),
+      ('VALIGN', (0, 0), (-1, -1), 'MIDDLE'),
+      ('FONTNAME', (0, 0), (-1, 0), 'Helvetica-Bold'),
+      ('FONTSIZE', (0, 0), (-1, -1), font_sz),
+      ('LEFTPADDING', (0, 0), (-1, -1), 2),
+      ('RIGHTPADDING', (0, 0), (-1, -1), 2),
+      ('TOPPADDING', (0, 0), (-1, -1), 1),
+      ('BOTTOMPADDING', (0, 0), (-1, -1), 1),
+      ('GRID', (0, 0), (-1, -2), 0.5, colors.HexColor("#666666")),
+      ('BACKGROUND', (0, -1), (-1, -1), colors.HexColor("#f0f0f0")),
+      ('FONTNAME', (0, -1), (-1, -1), 'Helvetica-Bold'),
+      ('GRID', (0, -1), (-1, -1), 1, colors.HexColor("#000000")),
+  ]))
+  elements.append(t_pdf)
+
+  doc.build(elements)
+  buffer.seek(0)
+  return buffer.getvalue()
+
 
 
 # ---------------------------------------------------------
@@ -826,13 +1438,15 @@ if page == t["p1"]:
 
 # ---------------------------------------------------------
 # الصفحة الثانية: الساعات اليومية (Tägliche Stunden) - استراحة لكل مكان على حدة
-# ---------------------------------------------------------
+#----------------------------------------------------------
+
 elif page == t["p2"]:
+  from datetime import date
+
   st.title("📝 Clean & Care GmbH - Tägliche Stunden")
   st.markdown("**Am Messezentrum 6, 5020 Salzburg**")
 
   cities_list = load_cities()
-  places_list = [""] + load_places()
 
   col_c, col_m, col_y = st.columns(3)
   with col_c:
@@ -843,6 +1457,8 @@ elif page == t["p2"]:
     daily_year = st.selectbox(t["year_label"], years_list, index=default_year_index, key="daily_year_select")
 
   city_employees = get_employees_by_city(selected_city)
+  city_linked_places = get_places_by_city(selected_city)
+  base_city_places = city_linked_places if city_linked_places else load_places()
 
   col1, col2 = st.columns(2)
   with col1:
@@ -850,105 +1466,163 @@ elif page == t["p2"]:
 
   if city_employees:
     st.subheader(f"Tägliche Stunden für: {daily_emp} ({daily_month} {daily_year})")
+    clean_emp_name = daily_emp.strip()
+
+    month_num_map = {
+        "Januar": 1, "Februar": 2, "März": 3, "April": 4, "Mai": 5, "Juni": 6,
+        "Juli": 7, "August": 8, "September": 9, "Oktober": 10, "November": 11, "Dezember": 12
+    }
+    weekday_short_de = ["Mo", "Di", "Mi", "Do", "Fr", "Sa", "So"]
+
+    def get_weekday_label(day_val, month_name, year_num):
+      m_idx = month_num_map.get(month_name, 1)
+      try:
+        d_obj = date(int(year_num), int(m_idx), int(day_val))
+        wd = d_obj.weekday()
+        w_name = weekday_short_de[wd]
+        if wd in (5, 6):
+          return f"{w_name} (WE)"
+        return w_name
+      except Exception:
+        return "-"
+
+    # جلب سجل الساعات اليومية مرة واحدة فقط لهذا العامل والشهر والسنة
+    raw_content_json = None
+    try:
+      existing_rows_res = (
+          supabase.table("daily_hours")
+          .select("content")
+          .eq("emp", clean_emp_name)
+          .eq("month", daily_month)
+          .eq("year", int(daily_year))
+          .limit(1)
+          .execute()
+      )
+      if existing_rows_res.data:
+        raw_content_json = existing_rows_res.data[0].get("content")
+    except Exception:
+      raw_content_json = None
 
     # ==========================================================
-    # 💡 إضافة كود التحذير وحساب الساعات المتبقية للعامل هذا الشهر
+    # 💡 التحذير وحساب الساعات المتبقية للعامل هذا الشهر (حسب الشهر والسنة)
     # ==========================================================
     try:
-        # 1. جلب الحد الأقصى المسموح للعامل من جدول employees
-        emp_max_limit = 160.0
-        emp_db_res = supabase.table("employees").select("max_hours").eq("name", daily_emp).execute()
-        if emp_db_res.data and emp_db_res.data[0].get("max_hours") is not None:
-            emp_max_limit = float(emp_db_res.data[0]["max_hours"])
+      emp_current_month_hours = 0.0
+      if raw_content_json:
+        temp_df = pd.DataFrame(json.loads(raw_content_json))
+        if "Gesamtstunden" in temp_df.columns:
+          emp_current_month_hours = float(
+              pd.to_numeric(temp_df["Gesamtstunden"], errors="coerce").fillna(0.0).sum()
+          )
 
-        # 2. جلب ساعات العامل المسجلة مسبقاً في نفس الشهر والسنة الحالية
-        emp_current_month_hours = 0.0
-        existing_rows_res = supabase.table("daily_hours").select("content").eq("emp", daily_emp).eq("month", daily_month).eq("year", int(daily_year)).execute()
-        if existing_rows_res.data:
-            content_json = existing_rows_res.data[0].get("content")
-            if content_json:
-                temp_df = pd.DataFrame(json.loads(content_json))
-                if "Gesamtstunden" in temp_df.columns:
-                    emp_current_month_hours = temp_df["Gesamtstunden"].astype(float).sum()
+      emp_max_limit = get_emp_month_max_hours(
+          clean_emp_name, daily_month, int(daily_year), fallback_default=0.0
+      )
 
-        # حساب الساعات المتبقية
-        remaining_hrs = emp_max_limit - emp_current_month_hours
+      if emp_max_limit > 0:
+        remaining_hrs = round(emp_max_limit - emp_current_month_hours, 2)
 
-        # إظهار التنبيه البصري بحسب حالة الساعات
         if remaining_hrs <= 0:
-            st.error(f"🚨 تنبيه تجاوز الحد: العامل **{daily_emp}** استهلك كامل ساعاته الشهرية! (أنجز {emp_current_month_hours:.2f} من أصل {emp_max_limit} ساعة).")
+          st.error(
+              f"🚨 تنبيه تجاوز الحد ({daily_month} {int(daily_year)}): العامل **{daily_emp}** "
+              f"استهلك كامل ساعاته الشهرية! (أنجز {emp_current_month_hours:.2f} من أصل {emp_max_limit:.2f} ساعة)."
+          )
         elif remaining_hrs <= 15:
-            st.warning(f"⚠️ تنبيه قرب انتهاء الساعات: العامل **{daily_emp}** عمل {emp_current_month_hours:.2f} ساعة والمتبقي له **{remaining_hrs:.2f}** ساعة فقط.")
+          st.warning(
+              f"⚠️ تنبيه قرب انتهاء الساعات ({daily_month} {int(daily_year)}): العامل **{daily_emp}** "
+              f"عمل {emp_current_month_hours:.2f} ساعة والمتبقي له **{remaining_hrs:.2f}** ساعة فقط."
+          )
         else:
-            st.info(f"💡 حالة ساعات العامل: أنجز {emp_current_month_hours:.2f} ساعة | متبقي له **{remaining_hrs:.2f}** ساعة لكي يصل إلى حده الأقصى ({emp_max_limit} ساعة).")
-    except Exception as e:
-        pass
+          st.info(
+              f"💡 حالة ساعات العامل ({daily_month} {int(daily_year)}): أنجز {emp_current_month_hours:.2f} ساعة | "
+              f"متبقي له **{remaining_hrs:.2f}** ساعة لكي يصل إلى حده الأقصى ({emp_max_limit:.2f} ساعة)."
+          )
+      else:
+        st.info(
+            f"💡 حالة ساعات العامل ({daily_month} {int(daily_year)}): أنجز {emp_current_month_hours:.2f} ساعة "
+            f"(الحد الأقصى لهذا الشهر غير محدد في Supabase)."
+        )
+    except Exception:
+      pass
     # ==========================================================
 
-    # تحديث هيكل البيانات اليومية ليشمل استراحة خاصة بكل مكان
-    def load_custom_daily_hours(emp_name, month_str, year_val):
-      try:
-        res = supabase.table("daily_hours").select("content").eq("emp", emp_name).eq("month", month_str).eq("year", int(year_val)).execute()
-        if res.data and len(res.data) > 0:
-          data = json.loads(res.data[0]["content"])
+    def build_daily_hours_df(content_json):
+      if content_json:
+        try:
+          data = json.loads(content_json)
           df = pd.DataFrame(data)
-          
-          # 1. أولاً: نقل قيم استراحة العمود القديم (Pause) إلى Pause 1 إن وجدت
+
           if "Pause" in df.columns:
             for idx, val in enumerate(df["Pause"]):
               if pd.notna(val) and str(val).strip() != "" and str(val).strip() != "nan":
                 if "Pause 1" not in df.columns or pd.isna(df.loc[idx, "Pause 1"]) or str(df.loc[idx, "Pause 1"]).strip() in ["", "nan"]:
                   df.loc[idx, "Pause 1"] = val
-            # 2. ثانياً: حذف العمود القديم نهائياً لكي لا يظهر أبداً
             df = df.drop(columns=["Pause"])
 
-          # التأكد من وجود كافة الأعمدة الجديدة
-          for i in range(1, 4):
-            if f"Pause {i}" not in df.columns:
-              df[f"Pause {i}"] = ""
-            if f"Hrs{i}" not in df.columns:
-              df[f"Hrs{i}"] = ""
-              
-          # ترتيب الأعمدة بشكل منظم وجميل بجانب بعضها
+          for i in range(1, 5):
+            for col_prefix in ["Ort ", "Beginn ", "Ende ", "Pause ", "Hrs"]:
+              col_name = f"{col_prefix}{i}" if col_prefix != "Hrs" else f"Hrs{i}"
+              if col_name not in df.columns:
+                df[col_name] = ""
+
+          df["Wochentag"] = [
+              get_weekday_label(r.get("Datum", idx + 1), daily_month, daily_year)
+              for idx, r in df.iterrows()
+          ]
+
           cols_order = [
-              "Datum", 
+              "Datum", "Wochentag",
               "Ort 1", "Beginn 1", "Ende 1", "Pause 1", "Hrs1",
               "Ort 2", "Beginn 2", "Ende 2", "Pause 2", "Hrs2",
               "Ort 3", "Beginn 3", "Ende 3", "Pause 3", "Hrs3",
+              "Ort 4", "Beginn 4", "Ende 4", "Pause 4", "Hrs4",
               "Gesamtstunden"
           ]
           existing_cols = [c for c in cols_order if c in df.columns]
           other_cols = [c for c in df.columns if c not in existing_cols]
-          df = df[existing_cols + other_cols]
-          
-          return df
-      except:
-        pass
-      
-      days_data = []
-      for day in range(1, 32):
-        days_data.append(
-            {
-                "Datum": str(day),
-                "Ort 1": "", "Beginn 1": "", "Ende 1": "", "Pause 1": "", "Hrs1": "",
-                "Ort 2": "", "Beginn 2": "", "Ende 2": "", "Pause 2": "", "Hrs2": "",
-                "Ort 3": "", "Beginn 3": "", "Ende 3": "", "Pause 3": "", "Hrs3": "",
-                "Gesamtstunden": 0.0,
-            }
-        )
+          return df[existing_cols + other_cols]
+        except Exception:
+          pass
+
+      days_data = [
+          {
+              "Datum": str(day),
+              "Wochentag": get_weekday_label(day, daily_month, daily_year),
+              "Ort 1": "", "Beginn 1": "", "Ende 1": "", "Pause 1": "", "Hrs1": "",
+              "Ort 2": "", "Beginn 2": "", "Ende 2": "", "Pause 2": "", "Hrs2": "",
+              "Ort 3": "", "Beginn 3": "", "Ende 3": "", "Pause 3": "", "Hrs3": "",
+              "Ort 4": "", "Beginn 4": "", "Ende 4": "", "Pause 4": "", "Hrs4": "",
+              "Gesamtstunden": 0.0,
+          }
+          for day in range(1, 32)
+      ]
       return pd.DataFrame(days_data)
 
-    daily_df = load_custom_daily_hours(daily_emp, daily_month, daily_year)
+    daily_df = build_daily_hours_df(raw_content_json)
+
+    # تضمين أي أماكن موجودة مسبقاً في السجل المحفوظ لتفادي أي تعارض في SelectboxColumn
+    existing_saved_places = set()
+    for i in range(1, 5):
+      col_o = f"Ort {i}"
+      if col_o in daily_df.columns:
+        for v in daily_df[col_o].dropna():
+          s_v = str(v).strip()
+          if s_v and s_v.lower() not in ("nan", "none"):
+            existing_saved_places.add(s_v)
+
+    places_list = [""] + sorted(set(base_city_places) | existing_saved_places)
 
     edited_daily_df = st.data_editor(
         daily_df,
         num_rows="fixed",
         use_container_width=True,
-        key=f"daily_table_{daily_emp}_{daily_month}_{daily_year}",
+        disabled=["Datum", "Wochentag"],
+        key=f"daily_table_{clean_emp_name}_{daily_month}_{daily_year}_{selected_city}",
         column_config={
             "Ort 1": st.column_config.SelectboxColumn("Ort 1", options=places_list),
             "Ort 2": st.column_config.SelectboxColumn("Ort 2", options=places_list),
             "Ort 3": st.column_config.SelectboxColumn("Ort 3", options=places_list),
+            "Ort 4": st.column_config.SelectboxColumn("Ort 4", options=places_list),
         }
     )
 
@@ -957,16 +1631,16 @@ elif page == t["p2"]:
     total_daily_sum = 0.0
     for index, row in edited_daily_df.iterrows():
       net_day_total = 0.0
-      
-      for i in range(1, 4):
+
+      for i in range(1, 5):
         b_str = str(row.get(f"Beginn {i}", "")).strip()
         e_str = str(row.get(f"Ende {i}", "")).strip()
         p_str = str(row.get(f"Pause {i}", "")).strip()
-        
+
         hrs = 0.0
         break_val = 0.0
 
-        if b_str and e_str and b_str != "nan" and e_str != "nan":
+        if b_str and e_str and b_str not in ("nan", "None") and e_str not in ("nan", "None"):
           for fmt in ("%H:%M", "%H.%M", "%H"):
             try:
               t1 = datetime.strptime(b_str.replace(".", ":"), fmt)
@@ -976,22 +1650,20 @@ elif page == t["p2"]:
 
               gh = (t2 - t1).total_seconds() / 3600
               if gh > 0:
-                # حساب استراحة هذا المكان بالذات
-                if p_str and p_str != "nan" and p_str != "":
+                if p_str and p_str not in ("nan", "None", ""):
                   try:
                     break_val = float(p_str.replace(",", "."))
-                  except:
+                  except Exception:
                     break_val = 0.0
                 hrs = max(0.0, gh - break_val)
               break
-            except:
+            except Exception:
               continue
 
         if break_val > 0:
           edited_daily_df.at[index, f"Pause {i}"] = str(break_val)
-        else:
-          if not p_str or p_str == "nan":
-            edited_daily_df.at[index, f"Pause {i}"] = ""
+        elif not p_str or p_str in ("nan", "None"):
+          edited_daily_df.at[index, f"Pause {i}"] = ""
 
         edited_daily_df.at[index, f"Hrs{i}"] = round(hrs, 2) if hrs > 0 else ""
         net_day_total += hrs
@@ -1002,23 +1674,59 @@ elif page == t["p2"]:
     st.markdown("---")
     col_d1, col_d2, col_d3 = st.columns([2, 1, 1])
     with col_d1:
-      # دالة الطباعة المحدثة إذا احتجت لتعديل شكل PDF لاحقاً
-      pdf_daily_data = generate_daily_pdf(daily_emp, daily_month, daily_year, edited_daily_df, total_daily_sum)
-      st.download_button(t["pdf_btn"], pdf_daily_data, f"Tägliche_Stunden_{daily_emp}_{daily_month}_{daily_year}.pdf", "application/pdf", key="p2_pdf")
+      pdf_daily_data = generate_daily_pdf(clean_emp_name, daily_month, daily_year, edited_daily_df, total_daily_sum)
+      st.download_button(t["pdf_btn"], pdf_daily_data, f"Tägliche_Stunden_{clean_emp_name}_{daily_month}_{daily_year}.pdf", "application/pdf", key="p2_pdf")
     with col_d2:
       if st.button(t["save_btn"], key="p2_save"):
-        save_daily_emp_hours(daily_emp, daily_month, daily_year, edited_daily_df)
+        save_daily_emp_hours(clean_emp_name, daily_month, daily_year, edited_daily_df)
         st.success(t["success_msg"])
+        st.rerun()
     with col_d3:
       st.metric(t["sum_label"], f"{total_daily_sum:.2f} St.")
+
+
 # ---------------------------------------------------------
 # الصفحة الثالثة: ملخص ساعات المواقع (Objekt-Stundenübersicht)
 # ---------------------------------------------------------
 elif page == t["p3"]:
+  from datetime import date
+
   st.title("🏢 Clean & Care GmbH - Objekt-Stundenübersicht")
   st.markdown("**Am Messezentrum 6, 5020 Salzburg**")
 
   places_list = load_places()
+  cities_list = load_cities()
+
+  def get_place_monthly_limit(place_name: str, month_de: str, year_num: int) -> float:
+    try:
+      res = (
+          supabase.table("place_monthly_hours")
+          .select("max_hours")
+          .eq("place_name", str(place_name).strip())
+          .eq("month", month_de)
+          .eq("year", int(year_num))
+          .limit(1)
+          .execute()
+      )
+      if res.data and len(res.data) > 0:
+        val = res.data[0].get("max_hours")
+        if val is not None:
+          return float(str(val).replace(",", "."))
+    except Exception:
+      pass
+    return 0.0
+
+  def upsert_place_monthly_limit(place_name: str, month_de: str, year_num: int, max_hrs: float) -> None:
+    payload = {
+        "place_name": str(place_name).strip(),
+        "month": month_de,
+        "year": int(year_num),
+        "max_hours": round(float(max_hrs), 2),
+    }
+    supabase.table("place_monthly_hours").upsert(
+        payload,
+        on_conflict="place_name,month,year",
+    ).execute()
 
   col1, col2, col3 = st.columns(3)
   with col1:
@@ -1032,84 +1740,207 @@ elif page == t["p3"]:
       "Januar": 1, "Februar": 2, "März": 3, "April": 4, "Mai": 5, "Juni": 6,
       "Juli": 7, "August": 8, "September": 9, "Oktober": 10, "November": 11, "Dezember": 12
   }
-  m_num = month_map.get(loc_month, 10)
-  days_in_month = pd.Period(f"{loc_year}-{m_num}").days_in_month
+  weekday_short_de = ["Mo", "Di", "Mi", "Do", "Fr", "Sa", "So"]
 
-  if places_list:
-    st.subheader(f"Objekt: {selected_loc_place} ({loc_month} {loc_year})")
+  def get_easter_sunday(year_num: int) -> date:
+    # خوارزمية غريغوري لحساب أحد الفصح لأي سنة
+    a = year_num % 19
+    b = year_num // 100
+    c = year_num % 100
+    d = b // 4
+    e = b % 4
+    f = (b + 8) // 25
+    g = (b - f + 1) // 3
+    h = (19 * a + b - d - g + 15) % 30
+    i = c // 4
+    k = c % 4
+    l = (32 + 2 * e + 2 * i - h - k) % 7
+    m = (a + 11 * h + 22 * l) // 451
+    month = (h + l - 7 * m + 114) // 31
+    day = ((h + l - 7 * m + 114) % 31) + 1
+    return date(year_num, month, day)
+
+  def get_austria_holidays(year_num: int) -> set:
+    easter = get_easter_sunday(year_num)
+    return {
+        date(year_num, 1, 1),                      # Neujahr
+        date(year_num, 1, 6),                      # Heilige Drei Könige
+        easter + timedelta(days=1),                # Ostermontag
+        date(year_num, 5, 1),                      # Staatsfeiertag
+        easter + timedelta(days=39),               # Christi Himmelfahrt
+        easter + timedelta(days=50),               # Pfingstmontag
+        easter + timedelta(days=60),               # Fronleichnam
+        date(year_num, 8, 15),                     # Mariä Himmelfahrt
+        date(year_num, 10, 26),                    # Nationalfeiertag
+        date(year_num, 11, 1),                     # Allerheiligen
+        date(year_num, 12, 8),                     # Mariä Empfängnis
+        date(year_num, 12, 25),                    # Christtag
+        date(year_num, 12, 26),                    # Stefanitag
+    }
+
+  m_num = month_map.get(loc_month, 10)
+  year_int = int(loc_year)
+  days_in_month = pd.Period(f"{year_int}-{m_num}").days_in_month
+  at_holidays = get_austria_holidays(year_int)
+
+  if places_list and selected_loc_place:
+    clean_selected_place = str(selected_loc_place).strip().lower()
+    st.subheader(f"Objekt: {selected_loc_place} ({loc_month} {year_int})")
 
     try:
-      res_rows = supabase.table("daily_hours").select("content").eq("month", loc_month).eq("year", int(loc_year)).execute()
+      res_rows = supabase.table("daily_hours").select("content").eq("month", loc_month).eq("year", year_int).execute()
       rows = res_rows.data if res_rows.data else []
-    except:
+    except Exception:
       rows = []
-    
+
     loc_days_data = []
+    sunday_and_holiday_sum = 0.0
+    regular_days_sum = 0.0
+
     for d in range(1, days_in_month + 1):
+      current_date = date(year_int, m_num, d)
+      wd_idx = current_date.weekday()
+      wd_label = weekday_short_de[wd_idx]
+      is_sunday_or_holiday = (wd_idx == 6) or (current_date in at_holidays)
+
       day_sum = 0.0
       for row in rows:
         try:
-          emp_data = json.loads(row["content"])
+          raw_c = row.get("content")
+          if not raw_c:
+            continue
+          emp_data = json.loads(raw_c) if isinstance(raw_c, str) else raw_c
           df_emp = pd.DataFrame(emp_data)
           for _, r in df_emp.iterrows():
-            if str(r.get("Datum")) == str(d):
-              for i in range(1, 4):
+            if str(r.get("Datum", "")).strip() == str(d):
+              for i in range(1, 5):
                 loc_name = str(r.get(f"Ort {i}", "")).strip()
-                if loc_name.lower() == selected_loc_place.strip().lower():
+                if loc_name and loc_name.lower() == clean_selected_place:
                   b_str = str(r.get(f"Beginn {i}", "")).strip()
                   e_str = str(r.get(f"Ende {i}", "")).strip()
                   loc_hrs = 0.0
-                  
-                  if b_str and e_str and b_str != "nan" and e_str != "nan":
+
+                  if b_str and e_str and b_str.lower() != "nan" and e_str.lower() != "nan":
                     for fmt in ("%H:%M", "%H.%M", "%H"):
                       try:
                         t1 = datetime.strptime(b_str.replace(".", ":"), fmt)
                         t2 = datetime.strptime(e_str.replace(".", ":"), fmt)
+                        if t2 < t1:
+                          t2 += timedelta(days=1)
                         gh = (t2 - t1).total_seconds() / 3600
                         if gh > 0:
                           loc_hrs = gh
                           break
-                      except:
+                      except Exception:
                         continue
-                  
-                  # قراءة استراحة هذا الموقع المحددة (Pause 1, 2, 3)
+
                   p_input = str(r.get(f"Pause {i}", "")).strip()
                   break_val = 0.0
-                  if p_input and p_input not in ["none", "nan", "", "None"]:
+                  if p_input and p_input.lower() not in ["none", "nan", ""]:
                     try:
                       break_val = float(p_input.replace(",", "."))
-                    except:
+                    except Exception:
                       break_val = 0.0
-                  
-                  # حساب صافي ساعات هذا الموقع بعد خصم استراحته الخاصة
+
                   net_loc_hrs = max(0.0, loc_hrs - break_val)
                   day_sum += net_loc_hrs
-        except:
+        except Exception:
           pass
-      loc_days_data.append({"Tag": str(d), "Stunden": round(day_sum, 2)})
+
+      rounded_day = round(day_sum, 2)
+      if is_sunday_or_holiday:
+        sunday_and_holiday_sum += day_sum
+      else:
+        regular_days_sum += day_sum
+
+      loc_days_data.append({
+          "Tag": str(d),
+          "Wochentag": wd_label,
+          "Stunden": rounded_day
+      })
 
     loc_df = pd.DataFrame(loc_days_data)
-    st.dataframe(loc_df, use_container_width=True)
+    st.dataframe(loc_df, use_container_width=True, hide_index=True)
 
-    total_loc_sum = loc_df["Stunden"].astype(float).sum()
+    sunday_and_holiday_sum = round(sunday_and_holiday_sum, 2)
+    regular_days_sum = round(regular_days_sum, 2)
+    total_loc_sum = round(sunday_and_holiday_sum + regular_days_sum, 2)
 
     st.markdown("---")
-    col_l1, col_l2 = st.columns([2, 1])
-    with col_l1:
-      loc_pdf_data = generate_single_location_pdf(selected_loc_place, loc_month, loc_year, loc_df, total_loc_sum)
-      st.download_button(t["pdf_btn"], loc_pdf_data, f"Objekt_{selected_loc_place}_{loc_month}_{loc_year}.pdf", "application/pdf", key="p3_pdf")
-    with col_l2:
+    m1, m2, m3 = st.columns(3)
+    with m1:
+      st.metric("Sonntag & Feiertage (AT):", f"{sunday_and_holiday_sum:.2f} St.")
+    with m2:
+      st.metric("Übrige Tage (Mo–Sa ohne Feiertag):", f"{regular_days_sum:.2f} St.")
+    with m3:
       st.metric(t["sum_label"], f"{total_loc_sum:.2f} St.")
+
+    # ==========================================================
+    # ⏱️ الحد الشهري لساعات المكان (Monatliches Stundenlimit pro Ort)
+    # ==========================================================
+    st.markdown("---")
+    st.subheader(f"⏱️ الحد الشهري لساعات المكان ({selected_loc_place} - {loc_month} {year_int})")
+
+    current_place_limit = get_place_monthly_limit(selected_loc_place, loc_month, year_int)
+
+    lim_col1, lim_col2 = st.columns([2, 1])
+    with lim_col1:
+      new_place_limit = st.number_input(
+          "الحد الأقصى للساعات بالشهر / Max. Stunden pro Monat:",
+          min_value=0.0,
+          step=1.0,
+          value=float(current_place_limit),
+          key=f"p3_place_limit_{selected_loc_place}_{loc_month}_{year_int}",
+      )
+    with lim_col2:
+      st.markdown("<br>", unsafe_allow_html=True)
+      if st.button("💾 حفظ الحد الشهري للمكان", key="p3_save_place_limit_btn"):
+        try:
+          upsert_place_monthly_limit(selected_loc_place, loc_month, year_int, new_place_limit)
+          st.cache_data.clear()
+          st.success("✅ تم حفظ الحد الشهري للمكان بنجاح!")
+          st.rerun()
+        except Exception as exc:
+          st.error(f"تعذر حفظ الحد الشهري للمكان: {exc}")
+
+    if current_place_limit > 0:
+      remaining_place_hrs = round(current_place_limit - total_loc_sum, 2)
+      lm1, lm2, lm3 = st.columns(3)
+      with lm1:
+        st.metric("الحد المسموح / Max. Stunden:", f"{current_place_limit:.2f} St.")
+      with lm2:
+        st.metric("المسجل بالشهر / Aktuell:", f"{total_loc_sum:.2f} St.")
+      with lm3:
+        st.metric("المتبقي / Rest:", f"{remaining_place_hrs:+.2f} St.")
+
+      if remaining_place_hrs < 0:
+        st.error(f"⚠️ تم تجاوز الحد الشهري للمكان ({selected_loc_place}) بمقدار {abs(remaining_place_hrs):.2f} ساعة.")
+      elif remaining_place_hrs <= 15:
+        st.warning(f"⏳ الساعات المتبقية للمكان ({selected_loc_place}) قليلة: {remaining_place_hrs:.2f} ساعة.")
+
+    st.markdown("---")
+    loc_pdf_data = generate_single_location_pdf(selected_loc_place, loc_month, year_int, loc_df, total_loc_sum)
+    st.download_button(t["pdf_btn"], loc_pdf_data, f"Objekt_{selected_loc_place}_{loc_month}_{year_int}.pdf", "application/pdf", key="p3_pdf")
 
   st.markdown("---")
   add_col, del_col = st.columns(2)
   with add_col:
     st.subheader(t["add_place"])
     new_place_name = st.text_input("Name des neuen Ortes:", key="p3_new_place")
+    new_place_cities = st.multiselect(
+        "ربط المكان الجديد بالمدن (اختياري / للمشترك اختر الكل):",
+        options=cities_list,
+        key="p3_new_place_cities",
+    )
     if st.button(t["add_btn"], key="p3_add_btn"):
-      if new_place_name and new_place_name not in places_list:
-        places_list.append(new_place_name)
-        save_places(places_list)
+      clean_new_place = new_place_name.strip()
+      if clean_new_place:
+        if clean_new_place not in places_list:
+          places_list.append(clean_new_place)
+          save_places(places_list)
+        if new_place_cities:
+          assign_place_to_cities(clean_new_place, new_place_cities)
+        st.cache_data.clear()
         st.success(t["success_msg"])
         st.rerun()
   with del_col:
@@ -1120,10 +1951,47 @@ elif page == t["p3"]:
         if len(places_list) > 1:
           places_list.remove(place_to_delete)
           save_places(places_list)
+          remove_place_from_cities(place_to_delete, cities_list)
+          st.cache_data.clear()
           st.success(t["success_msg"])
           st.rerun()
         else:
           st.warning("Es muss mindestens ein Ort bleiben.")
+
+  # ==========================================================
+  # 📍 ربط عدة أماكن بمدينة واحدة (اختر الأماكن ثم المدينة)
+  # ==========================================================
+  st.markdown("---")
+  st.subheader("📍 ربط الأماكن بالمدن (Orte einer Stadt zuordnen)")
+
+  c_cty, c_plc = st.columns(2)
+  with c_cty:
+    target_city = st.selectbox(
+        "أولاً: اختر المدينة / Stadt auswählen:",
+        [""] + cities_list,
+        key="p3_link_city_select",
+    )
+  with c_plc:
+    linked_places_now = [p for p in get_places_by_city(target_city) if p in places_list] if target_city else []
+
+    selected_places_for_city = st.multiselect(
+        "ثانياً: اختر الأماكن التابعة لهذه المدينة (يمكن اختيار أكثر من مكان):",
+        options=places_list,
+        default=linked_places_now,
+        key=f"p3_link_places_{target_city}",
+    )
+
+  if st.button("💾 حفظ الأماكن المختارة لهذه المدينة", key="p3_save_city_places_btn"):
+    if not target_city:
+      st.warning("اختر المدينة أولاً.")
+    else:
+      removed_places = [old_p for old_p in linked_places_now if old_p not in selected_places_for_city]
+      if removed_places:
+        remove_places_from_city(removed_places, target_city)
+      if selected_places_for_city:
+        assign_places_to_city(selected_places_for_city, target_city)
+      st.success(f"✅ تم حفظ الأماكن المرتبطة بمدينة ({target_city}) بنجاح!")
+      st.rerun()
 
 
 # ---------------------------------------------------------
@@ -1142,66 +2010,73 @@ elif page == t["p4"]:
   with col3:
     place_year = st.selectbox(t["year_label"], years_list, index=default_year_index, key="place_year_select")
 
-  if places_list:
+  if places_list and selected_place:
+    clean_selected_place = str(selected_place).strip().lower()
     st.subheader(f"Mitarbeiter-Stunden für Ort: {selected_place} ({place_month} {place_year})")
 
     try:
       res_rows = supabase.table("daily_hours").select("emp, content").eq("month", place_month).eq("year", int(place_year)).execute()
       rows = res_rows.data if res_rows.data else []
-    except:
+    except Exception:
       rows = []
 
     place_data_rows = []
     for row in rows:
-      emp = row["emp"]
+      emp = str(row.get("emp") or "").strip()
+      if not emp:
+        continue
       try:
-        emp_data = json.loads(row["content"])
+        raw_c = row.get("content")
+        if not raw_c:
+          continue
+        emp_data = json.loads(raw_c) if isinstance(raw_c, str) else raw_c
         emp_daily_df = pd.DataFrame(emp_data)
         emp_place_hours = 0.0
-        
+
         for _, r in emp_daily_df.iterrows():
-          for i in range(1, 4):
+          # فحص Ort 1 إلى Ort 4 ليشمل المكان الرابع أيضاً
+          for i in range(1, 5):
             loc_name = str(r.get(f"Ort {i}", "")).strip()
             b_str = str(r.get(f"Beginn {i}", "")).strip()
             e_str = str(r.get(f"Ende {i}", "")).strip()
             loc_hrs = 0.0
-            
-            if b_str and e_str and b_str != "nan" and e_str != "nan":
+
+            if b_str and e_str and b_str.lower() != "nan" and e_str.lower() != "nan":
               for fmt in ("%H:%M", "%H.%M", "%H"):
                 try:
                   t1 = datetime.strptime(b_str.replace(".", ":"), fmt)
                   t2 = datetime.strptime(e_str.replace(".", ":"), fmt)
+                  if t2 < t1:
+                    t2 += timedelta(days=1)
                   gh = (t2 - t1).total_seconds() / 3600
                   if gh > 0:
                     loc_hrs = gh
                     break
-                except:
+                except Exception:
                   continue
-                  
-            # قراءة استراحة هذا الموقع المحدد (Pause 1, 2, 3)
+
+            # قراءة استراحة هذا الموقع المحددة (Pause 1, 2, 3, 4)
             p_input = str(r.get(f"Pause {i}", "")).strip()
             break_val = 0.0
-            if p_input and p_input not in ["none", "nan", ""]:
+            if p_input and p_input.lower() not in ["none", "nan", ""]:
               try:
                 break_val = float(p_input.replace(",", "."))
-              except:
+              except Exception:
                 break_val = 0.0
-                
+
             # صافي ساعات هذا الموقع (بعد خصم استراحة هذا الموقع فقط)
             net_loc_hrs = max(0.0, loc_hrs - break_val)
-            
-            # إذا كان هذا هو المكان المطلوب، أضف صافي ساعاته مباشرة
-            if loc_name.lower() == selected_place.strip().lower() and net_loc_hrs > 0:
+
+            if loc_name.lower() == clean_selected_place and net_loc_hrs > 0:
               emp_place_hours += net_loc_hrs
-              
+
         if emp_place_hours > 0:
-          clean_emp_name = emp.strip()
-          existing_row = next((r for r in place_data_rows if r["Mitarbeiter"].strip().lower() == clean_emp_name.lower()), None)
+          existing_row = next((r for r in place_data_rows if r["Mitarbeiter"].strip().lower() == emp.lower()), None)
           if existing_row:
             existing_row["Stunden"] = round(existing_row["Stunden"] + emp_place_hours, 2)
           else:
-            place_data_rows.append({"Mitarbeiter": clean_emp_name, "Stunden": round(emp_place_hours, 2)})
-      except:
+            place_data_rows.append({"Mitarbeiter": emp, "Stunden": round(emp_place_hours, 2)})
+      except Exception:
         pass
 
     if not place_data_rows:
@@ -1226,105 +2101,123 @@ elif page == t["p4"]:
 # ---------------------------------------------------------
 elif page == t["p5"]:
   st.title("👥 Clean & Care GmbH - Mitarbeiter- & Städteverwaltung")
-  
+
   employees_list = load_employees()
   cities_list = load_cities()
 
-  tab1, tab2 = st.tabs(["Mitarbeiterverwaltung & Stadtzuweisung", "Städte verwalten"])
+  tab1, tab2, tab3 = st.tabs([
+      "Mitarbeiterverwaltung & Stadtzuweisung",
+      "Städte verwalten",
+      "Monatsstunden verwalten",
+  ])
 
   with tab1:
     if employees_list and cities_list:
       # ---------------------------------------------------------
-      # 1. قسم ربط المدينة (اختيار العامل + المدينة + زر حفظ المدينة)
+      # 1. قسم ربط المدينة (تحديث المدينة فقط دون لمس max_hours)
       # ---------------------------------------------------------
       st.subheader("Mitarbeiter-Stadtzuweisung")
-      selected_emp_for_city = st.selectbox("Mitarbeiter auswählen:", employees_list, key="assign_emp_city")
-      
-      current_city = get_employee_city(selected_emp_for_city)
-      current_city_index = cities_list.index(current_city) if current_city in cities_list else 0
-      
-      assigned_city = st.selectbox("Stadt auswählen:", cities_list, index=current_city_index, key="assign_city")
-      
-      if st.button("Stadtzuweisung speichern"):
-        set_employee_city(selected_emp_for_city, assigned_city)
-        st.success(f"Mitarbeiter {selected_emp_for_city} wurde erfolgreich der Stadt {assigned_city} zugewiesen!")
-        st.rerun()
-
-      st.markdown("---")
-
-      # ---------------------------------------------------------
-      # 2. قسم تعديل الساعات (اختيار العامل + خانة الساعات + زر حفظ الساعات)
-      # ---------------------------------------------------------
-      st.subheader("Monatliches Stundenlimit bearbeiten")
-      selected_emp_for_hours = st.selectbox("Mitarbeiter auswählen:", employees_list, key="assign_emp_hours")
-      
-      # جلب القيمة الحالية للساعات من قاعدة البيانات وتخزينها في session_state لتثبيتها
-      hours_key = f"db_hours_{selected_emp_for_hours}"
-      if hours_key not in st.session_state:
-          current_emp_max_hours = 160
-          try:
-              res_emp_h = supabase.table("employees").select("max_hours").eq("name", selected_emp_for_hours).execute()
-              if res_emp_h.data and res_emp_h.data[0].get("max_hours") is not None:
-                  current_emp_max_hours = int(res_emp_h.data[0]["max_hours"])
-          except:
-              pass
-          st.session_state[hours_key] = current_emp_max_hours
-
-      new_assigned_hours = st.number_input(
-          "Maximalstunden pro Monat für diesen Mitarbeiter:", 
-          min_value=0, 
-          value=int(st.session_state[hours_key]), 
-          step=5, 
-          key=f"edit_hours_input_{selected_emp_for_hours}"
+      selected_emp_for_city = st.selectbox(
+          "Mitarbeiter auswählen:", employees_list, key="assign_emp_city"
       )
 
-      if st.button("Stundenlimit speichern"):
+      current_city = get_employee_city(selected_emp_for_city)
+      current_city_index = (
+          cities_list.index(current_city) if current_city in cities_list else 0
+      )
+
+      assigned_city = st.selectbox(
+          "Stadt auswählen:",
+          cities_list,
+          index=current_city_index,
+          key="assign_city",
+      )
+
+      if st.button("Stadtzuweisung speichern"):
+        clean_emp = selected_emp_for_city.strip()
+        set_employee_city(clean_emp, assigned_city)
         try:
-            supabase.table("employees").update({"max_hours": int(new_assigned_hours)}).eq("name", selected_emp_for_hours).execute()
-            st.session_state[hours_key] = int(new_assigned_hours)  # تحديث القيمة في الذاكرة لتثبيتها فوراً
-            st.success(f"Das Stundenlimit für {selected_emp_for_hours} wurde erfolgreich auf {int(new_assigned_hours)} Std. aktualisiert!")
-            st.rerun()
+          res_upd = (
+              supabase.table("employees")
+              .update({"city": assigned_city})
+              .eq("name", clean_emp)
+              .execute()
+          )
+          if not res_upd.data:
+            supabase.table("employees").insert(
+                {"name": clean_emp, "city": assigned_city}
+            ).execute()
         except Exception as e:
-            st.error(f"Fehler beim Speichern: {e}")
+          st.warning(f"Hinweis zur Datenbank-Synchronisierung: {e}")
+        st.success(
+            f"Mitarbeiter {clean_emp} wurde erfolgreich der Stadt"
+            f" {assigned_city} zugewiesen!"
+        )
+        st.rerun()
 
     st.markdown("---")
     # ---------------------------------------------------------
-    # 3. إضافة عامل جديد
+    # 2. إضافة عامل جديد (الاسم + المدينة فقط)
     # ---------------------------------------------------------
     st.subheader("Neuen Mitarbeiter hinzufügen")
     new_emp_name = st.text_input("Name des Mitarbeiters:")
-    default_emp_city = st.selectbox("Hauptstadt für neuen Mitarbeiter:", cities_list, key="new_emp_city")
-    max_hours = st.number_input("Maximalstunden pro Monat:", min_value=0, value=160, step=5, key="new_emp_max_hours")
-    
+    default_emp_city = st.selectbox(
+        "Hauptstadt für neuen Mitarbeiter:", cities_list, key="new_emp_city"
+    )
+
     if st.button("Mitarbeiter hinzufügen", key="add_emp_btn"):
-      if new_emp_name and new_emp_name not in employees_list:
-        employees_list.append(new_emp_name)
+      clean_new_emp = new_emp_name.strip()
+      if clean_new_emp and clean_new_emp not in employees_list:
+        employees_list.append(clean_new_emp)
         save_employees(employees_list)
-        set_employee_city(new_emp_name, default_emp_city)
-        
+        set_employee_city(clean_new_emp, default_emp_city)
+
         try:
-            supabase.table("employees").insert({
-                "name": new_emp_name, 
-                "max_hours": int(max_hours), 
-                "city": default_emp_city
-            }).execute()
-        except:
-            pass
-        
-        st.success(f"Mitarbeiter {new_emp_name} erfolgreich hinzugefügt!")
+          res_chk = (
+              supabase.table("employees")
+              .select("name")
+              .eq("name", clean_new_emp)
+              .limit(1)
+              .execute()
+          )
+          if not res_chk.data:
+            supabase.table("employees").insert(
+                {"name": clean_new_emp, "city": default_emp_city}
+            ).execute()
+          else:
+            supabase.table("employees").update({"city": default_emp_city}).eq(
+                "name", clean_new_emp
+            ).execute()
+        except Exception as e:
+          st.warning(
+              f"Mitarbeiter lokal gespeichert, aber DB-Eintrag prüfen: {e}"
+          )
+
+        st.success(f"Mitarbeiter {clean_new_emp} erfolgreich hinzugefügt!")
         st.rerun()
 
     st.markdown("---")
     # ---------------------------------------------------------
-    # 4. حذف عامل
+    # 3. حذف عامل
     # ---------------------------------------------------------
     st.subheader("Mitarbeiter löschen")
     if len(employees_list) > 0:
-      emp_to_delete = st.selectbox("Mitarbeiter auswählen zum Löschen:", employees_list, key="del_emp_select")
+      emp_to_delete = st.selectbox(
+          "Mitarbeiter auswählen zum Löschen:",
+          employees_list,
+          key="del_emp_select",
+      )
       if st.button("Mitarbeiter löschen", key="del_emp_btn"):
         if len(employees_list) > 1:
+          clean_del_emp = emp_to_delete.strip()
           employees_list.remove(emp_to_delete)
           save_employees(employees_list)
+          try:
+            supabase.table("employees").delete().eq(
+                "name", clean_del_emp
+            ).execute()
+          except Exception:
+            pass
           st.success("Mitarbeiter erfolgreich gelöscht!")
           st.rerun()
         else:
@@ -1334,15 +2227,18 @@ elif page == t["p5"]:
     st.subheader("Städte hinzufügen & löschen")
     new_city_name = st.text_input("Neue Stadt:")
     if st.button("Stadt hinzufügen", key="add_city_btn"):
-      if new_city_name and new_city_name not in cities_list:
-        cities_list.append(new_city_name)
+      clean_city = new_city_name.strip()
+      if clean_city and clean_city not in cities_list:
+        cities_list.append(clean_city)
         save_cities(cities_list)
-        st.success(f"Stadt {new_city_name} erfolgreich hinzugefügt!")
+        st.success(f"Stadt {clean_city} erfolgreich hinzugefügt!")
         st.rerun()
 
     st.markdown("---")
     if len(cities_list) > 0:
-      city_to_delete = st.selectbox("Stadt zum Löschen auswählen:", cities_list, key="del_city_select")
+      city_to_delete = st.selectbox(
+          "Stadt zum Löschen auswählen:", cities_list, key="del_city_select"
+      )
       if st.button("Stadt löschen", key="del_city_btn"):
         if len(cities_list) > 1:
           cities_list.remove(city_to_delete)
@@ -1352,12 +2248,138 @@ elif page == t["p5"]:
         else:
           st.warning("Es muss mindestens eine Stadt bleiben.")
 
+  with tab3:
+    st.subheader("Monatsstunden (Soll-Stunden) pro Monat verwalten")
+
+    col_m3, col_y3 = st.columns(2)
+    with col_m3:
+      sel_m_p5 = st.selectbox(
+          t["month_label"],
+          months_list_de,
+          index=default_month_index,
+          key="p5_tab3_month",
+      )
+    with col_y3:
+      sel_y_p5 = st.selectbox(
+          t["year_label"],
+          years_list,
+          index=default_year_index,
+          key="p5_tab3_year",
+      )
+
+    year_p5_int = int(sel_y_p5)
+
+    # جلب القيم الافتراضية من جدول employees
+    emp_base_hours = {}
+    try:
+      res_base = (
+          supabase.table("employees").select("name, max_hours").execute()
+      )
+      for r_b in res_base.data or []:
+        n_b = str(r_b.get("name") or "").strip()
+        if n_b:
+          emp_base_hours[n_b] = float(r_b.get("max_hours") or 0.0)
+    except Exception:
+      pass
+
+    # جلب الساعات المحفوظة لهذا الشهر والسنة تحديداً من employee_monthly_hours
+    month_saved_hours = {}
+    try:
+      res_m_hrs = (
+          supabase.table("employee_monthly_hours")
+          .select("emp_name, max_hours")
+          .eq("month", sel_m_p5)
+          .eq("year", year_p5_int)
+          .execute()
+      )
+      for r_m in res_m_hrs.data or []:
+        n_m = str(r_m.get("emp_name") or "").strip()
+        if n_m:
+          month_saved_hours[n_m] = float(r_m.get("max_hours") or 0.0)
+    except Exception:
+      pass
+
+    # بناء جدول لكل العمال في هذا الشهر
+    monthly_rows = []
+    for emp_item in employees_list:
+      clean_e = str(emp_item).strip()
+      if not clean_e:
+        continue
+      # إذا كان الشهر محفوظاً سابقاً نأخذ قيمته، وإلا نأخذ القيمة الافتراضية من employees
+      current_hrs_val = month_saved_hours.get(
+          clean_e, emp_base_hours.get(clean_e, 0.0)
+      )
+      monthly_rows.append({
+          "Mitarbeiter": clean_e,
+          "Soll-Stunden": round(float(current_hrs_val), 2),
+          "Status": (
+              "Gespeichert"
+              if clean_e in month_saved_hours
+              else "Standard (employees)"
+          ),
+      })
+
+    if monthly_rows:
+      df_monthly_edit = pd.DataFrame(monthly_rows)
+      edited_monthly_df = st.data_editor(
+          df_monthly_edit,
+          num_rows="fixed",
+          use_container_width=True,
+          hide_index=True,
+          disabled=["Mitarbeiter", "Status"],
+          column_config={
+              "Mitarbeiter": st.column_config.TextColumn("Mitarbeiter"),
+              "Soll-Stunden": st.column_config.NumberColumn(
+                  "Soll-Stunden",
+                  min_value=0.0,
+                  step=1.0,
+                  format="%.2f",
+              ),
+              "Status": st.column_config.TextColumn("Status"),
+          },
+          key=f"p5_monthly_hours_editor_{sel_m_p5}_{year_p5_int}",
+      )
+
+      if st.button(
+          f"💾 Monatsstunden für {sel_m_p5} {year_p5_int} speichern",
+          type="primary",
+          key=f"save_all_monthly_hrs_{sel_m_p5}_{year_p5_int}",
+      ):
+        records_to_upsert = []
+        for _, row_m in edited_monthly_df.iterrows():
+          e_name = str(row_m.get("Mitarbeiter") or "").strip()
+          h_val = float(
+              pd.to_numeric(row_m.get("Soll-Stunden"), errors="coerce") or 0.0
+          )
+          if e_name:
+            records_to_upsert.append({
+                "emp_name": e_name,
+                "month": sel_m_p5,
+                "year": year_p5_int,
+                "max_hours": round(h_val, 2),
+            })
+        try:
+          if records_to_upsert:
+            supabase.table("employee_monthly_hours").upsert(
+                records_to_upsert, on_conflict="emp_name,month,year"
+            ).execute()
+          st.success(
+              f"Monatsstunden für {sel_m_p5} {year_p5_int} erfolgreich"
+              " gespeichert!"
+          )
+          st.rerun()
+        except Exception as e:
+          st.error(f"Fehler beim Speichern: {e}")
+    else:
+      st.info("Keine Mitarbeiter vorhanden.")
+
+
 # ---------------------------------------------------------
 # الصفحة السادسة: ملخص الأشهر (Monatsübersicht) - مع خيار "جميع المدن"
 # ---------------------------------------------------------
 elif page == t["p6"]:
     st.title("📅 Clean & Care GmbH - Monatsübersicht")
-    
+
     cities_list = [t["all_cities"]] + load_cities()
 
     col_c, col1, col2 = st.columns(3)
@@ -1368,114 +2390,141 @@ elif page == t["p6"]:
     with col2:
         summary_year = st.selectbox(t["year_label"], years_list, index=default_year_index, key="summary_year_select")
 
-    allowed_emps = get_employees_by_city(summary_city)
+    summary_year_int = int(summary_year)
 
-    # 1. جلب الحد الأقصى للساعات لكل عامل من جدول employees في Supabase
+    if summary_city == t["all_cities"]:
+        allowed_emps = load_employees()
+    else:
+        allowed_emps = get_employees_by_city(summary_city)
+
+    # 1. جلب الساعات المحددة لكل عامل لهذا الشهر والسنة تحديداً من employee_monthly_hours
     emp_max_hours_map = {}
     try:
-        emp_res = supabase.table("employees").select("name, max_hours").execute()
-        if emp_res.data:
-            for e in emp_res.data:
-                e_name = e.get("name")
-                e_max = e.get("max_hours")
-                if e_name:
-                    emp_max_hours_map[e_name.strip()] = float(e_max) if e_max is not None else 160.0
+        m_hrs_res = (
+            supabase.table("employee_monthly_hours")
+            .select("emp_name, max_hours")
+            .eq("month", summary_month)
+            .eq("year", summary_year_int)
+            .execute()
+        )
+        if m_hrs_res.data:
+            for m_row in m_hrs_res.data:
+                m_name = str(m_row.get("emp_name") or "").strip()
+                m_max = m_row.get("max_hours")
+                if m_name and m_max is not None:
+                    emp_max_hours_map[m_name] = float(m_max)
     except Exception:
         pass
 
+    # 2. جلب الساعات اليومية من جدول daily_hours
     rows = []
     try:
-        res_rows = supabase.table("daily_hours").select("emp, content").eq("month", summary_month).eq("year", int(summary_year)).execute()
+        res_rows = supabase.table("daily_hours").select("emp, content").eq("month", summary_month).eq("year", summary_year_int).execute()
         rows = res_rows.data if res_rows.data else []
     except Exception:
         rows = []
 
+    # 3. جلب بيانات القطارات وتخزين ساعات وأيام العمل لكل موظف
     zug_hours_per_emp = {}
+    zug_days_per_emp = {}
     try:
-        zug_res = supabase.table("trains_data").select("emp, content").eq("month", summary_month).eq("year", int(summary_year)).execute()
+        zug_res = supabase.table("trains_data").select("emp, content").eq("month", summary_month).eq("year", summary_year_int).execute()
         zug_rows = zug_res.data if zug_res.data else []
         for z_row in zug_rows:
             z_emp = z_row.get("emp")
             if z_emp and z_row.get("content"):
+                clean_z_emp = str(z_emp).strip()
                 try:
                     z_df = pd.DataFrame(json.loads(z_row["content"]))
                     if "Gesamtstunden" in z_df.columns:
-                        z_sum = z_df["Gesamtstunden"].astype(float).sum()
-                        zug_hours_per_emp[z_emp.strip()] = z_sum
+                        z_df["Gesamtstunden"] = pd.to_numeric(z_df["Gesamtstunden"], errors="coerce").fillna(0.0)
+                        z_sum = float(z_df["Gesamtstunden"].sum())
+                        zug_hours_per_emp[clean_z_emp] = zug_hours_per_emp.get(clean_z_emp, 0.0) + z_sum
+
+                        if "Datum" in z_df.columns:
+                            z_df["Datum_Num"] = pd.to_numeric(z_df["Datum"], errors="coerce")
+                            z_worked = z_df[z_df["Gesamtstunden"] > 0]["Datum_Num"].dropna().tolist()
+                            zug_days_per_emp.setdefault(clean_z_emp, []).extend(z_worked)
                 except Exception:
                     pass
     except Exception:
-        zug_hours_per_emp = {}
+        pass
 
     summary_data = []
     total_company_hours = 0.0
-    processed_emps = set()
+
+    emp_daily_days_map = {}
+    emp_daily_hours_map = {}
 
     for row in rows:
         emp = row.get("emp")
         if not emp:
             continue
-        clean_emp_name = emp.strip()
-        
+        clean_emp_name = str(emp).strip()
         if clean_emp_name not in allowed_emps:
             continue
-          
+
         try:
             emp_data = json.loads(row["content"])
             emp_daily_df = pd.DataFrame(emp_data)
-            emp_daily_total = emp_daily_df["Gesamtstunden"].astype(float).sum() if "Gesamtstunden" in emp_daily_df.columns else 0.0
-        except Exception:
-            emp_daily_total = 0.0
 
+            if "Gesamtstunden" in emp_daily_df.columns:
+                emp_daily_df["Gesamtstunden"] = pd.to_numeric(emp_daily_df["Gesamtstunden"], errors="coerce").fillna(0.0)
+                emp_daily_total = float(emp_daily_df["Gesamtstunden"].sum())
+                emp_daily_hours_map[clean_emp_name] = emp_daily_hours_map.get(clean_emp_name, 0.0) + emp_daily_total
+
+                if "Datum" in emp_daily_df.columns:
+                    emp_daily_df["Datum_Num"] = pd.to_numeric(emp_daily_df["Datum"], errors="coerce")
+                    worked_days = emp_daily_df[emp_daily_df["Gesamtstunden"] > 0]["Datum_Num"].dropna().tolist()
+                    emp_daily_days_map.setdefault(clean_emp_name, []).extend(worked_days)
+        except Exception:
+            pass
+
+    all_target_emps = sorted(set(list(emp_daily_hours_map.keys()) + list(zug_hours_per_emp.keys())))
+
+    for clean_emp_name in all_target_emps:
+        if clean_emp_name not in allowed_emps:
+            continue
+
+        emp_daily_total = emp_daily_hours_map.get(clean_emp_name, 0.0)
         emp_zug_total = zug_hours_per_emp.get(clean_emp_name, 0.0)
         total_emp_combined = emp_daily_total + emp_zug_total
 
-        if total_emp_combined > 0 and clean_emp_name not in processed_emps:
-            processed_emps.add(clean_emp_name)
-            
-            # حساب الحد المتبقي
-            max_limit = emp_max_hours_map.get(clean_emp_name, 160.0)
-            remaining = max_limit - total_emp_combined
-            
+        if total_emp_combined > 0:
+            all_worked_days = emp_daily_days_map.get(clean_emp_name, []) + zug_days_per_emp.get(clean_emp_name, [])
+            last_work_date = str(int(max(all_worked_days))) if all_worked_days else "-"
+
+            max_limit = emp_max_hours_map.get(clean_emp_name)
+            if max_limit is not None:
+                remaining = round(max_limit - total_emp_combined, 2)
+                max_display = round(max_limit, 2)
+            else:
+                remaining = "-"
+                max_display = "-"
+
             summary_data.append({
                 "Mitarbeiter": clean_emp_name,
+                "Stunden bis": last_work_date,
                 "Gesamtstunden": round(total_emp_combined, 2),
-                "Max Stunden": round(max_limit, 2),
-                "Verbleibende Stunden": round(remaining, 2)
+                "Max Stunden": max_display,
+                "Verbleibende Stunden": remaining
             })
             total_company_hours += total_emp_combined
 
-    for emp_name, zug_hrs in zug_hours_per_emp.items():
-        if emp_name and emp_name.strip() not in processed_emps and zug_hrs > 0:
-            clean_name = emp_name.strip()
-            if clean_name in allowed_emps:
-                processed_emps.add(clean_name)
-                
-                max_limit = emp_max_hours_map.get(clean_name, 160.0)
-                remaining = max_limit - zug_hrs
-                
-                summary_data.append({
-                    "Mitarbeiter": clean_name,
-                    "Gesamtstunden": round(zug_hrs, 2),
-                    "Max Stunden": round(max_limit, 2),
-                    "Verbleibende Stunden": round(remaining, 2)
-                })
-                total_company_hours += zug_hrs
-
     if not summary_data:
         summary_df = pd.DataFrame([{
-            "Mitarbeiter": "Keine Stunden erfasst", 
-            "Gesamtstunden": 0.0, 
-            "Max Stunden": 0.0, 
+            "Mitarbeiter": "Keine Stunden erfasst",
+            "Stunden bis": "-",
+            "Gesamtstunden": 0.0,
+            "Max Stunden": 0.0,
             "Verbleibende Stunden": 0.0
         }])
     else:
         summary_df = pd.DataFrame(summary_data)
 
-    # عرض الجدول بتنسيق تفصيلي يوضح الساعات المنجزة والمتبقية
     st.dataframe(summary_df, use_container_width=True, hide_index=True)
     st.markdown("---")
-    
+
     col_s1, col_s2 = st.columns([2, 1])
     with col_s1:
         pdf_summary_data = generate_summary_pdf(summary_month, summary_year, summary_df, total_company_hours)
@@ -1500,255 +2549,478 @@ elif page == t["p7"]:
   with col3:
     selected_main_place = st.selectbox("Einsatzort auswählen:", places_list, key="main_place_select")
 
-  st.subheader(f"Monats-Tickets ({ticket_month} {ticket_year})")
+  if not selected_main_place:
+    st.warning("⚠️ Bitte wähle zuerst einen Einsatzort aus, um die Tickets anzuzeigen.")
+  else:
+    clean_place = selected_main_place.strip()
+    st.subheader(f"Monats-Tickets ({clean_place} - {ticket_month} {ticket_year})")
 
-  tickets_df = load_tickets_data(ticket_month, ticket_year)
+    cache_key = f"tickets_cache_{clean_place}_{ticket_month}_{ticket_year}"
 
-  # التأكد من أن الجدول يحتوي على 50 سطراً مع الأعمدة (4 تيكتات أفقية وملاحظة لكل تيكت)
-  import pandas as pd
-  if tickets_df is None or len(tickets_df) != 50 or "T1_Beginn" not in tickets_df.columns:
-      data_dict = {
-          "T1_Beginn": [""] * 50, "T1_Ende": [""] * 50, "T1_Bemerkung": [""] * 50,
-          "T2_Beginn": [""] * 50, "T2_Ende": [""] * 50, "T2_Bemerkung": [""] * 50,
-          "T3_Beginn": [""] * 50, "T3_Ende": [""] * 50, "T3_Bemerkung": [""] * 50,
-          "T4_Beginn": [""] * 50, "T4_Ende": [""] * 50, "T4_Bemerkung": [""] * 50,
-          "Netto-Stunden": [0.0] * 50
-      }
-      tickets_df = pd.DataFrame(data_dict)
+    if cache_key not in st.session_state:
+      loaded_df = None
+      try:
+        res = (
+            supabase.table("tickets_data")
+            .select("content")
+            .eq("place", clean_place)
+            .eq("month", ticket_month)
+            .eq("year", int(ticket_year))
+            .limit(1)
+            .execute()
+        )
+        if res.data and len(res.data) > 0 and res.data[0].get("content"):
+          raw_c = res.data[0]["content"]
+          parsed = json.loads(raw_c) if isinstance(raw_c, str) else raw_c
+          loaded_df = pd.DataFrame(parsed).fillna("")
+      except Exception:
+        loaded_df = None
 
-  edited_tickets_df = st.data_editor(
-      tickets_df,
-      num_rows="fixed",
-      use_container_width=True,
-      key=f"tickets_table_{ticket_month}_{ticket_year}"
-  )
+      if loaded_df is None or len(loaded_df) != 50 or "T1_Nr" not in loaded_df.columns:
+        data_dict = {
+            "T1_Nr": [""] * 50, "T1_Beginn": [""] * 50, "T1_Ende": [""] * 50, "T1_Bemerkung": [""] * 50,
+            "T2_Nr": [""] * 50, "T2_Beginn": [""] * 50, "T2_Ende": [""] * 50, "T2_Bemerkung": [""] * 50,
+            "T3_Nr": [""] * 50, "T3_Beginn": [""] * 50, "T3_Ende": [""] * 50, "T3_Bemerkung": [""] * 50,
+            "T4_Nr": [""] * 50, "T4_Beginn": [""] * 50, "T4_Ende": [""] * 50, "T4_Bemerkung": [""] * 50,
+            "Netto-Stunden": [0.0] * 50
+        }
+        loaded_df = pd.DataFrame(data_dict)
 
-  edited_tickets_df = edited_tickets_df.astype(object)
+      st.session_state[cache_key] = loaded_df
 
-  total_tickets_sum = 0.0
-  for index, row in edited_tickets_df.iterrows():
-    row_net = 0.0
-    # حساب الساعات للـ 4 تيكتات أفقياً في كل سطر
-    for i in range(1, 5):
+    tickets_df = st.session_state[cache_key]
+
+    edited_tickets_df = st.data_editor(
+        tickets_df,
+        num_rows="fixed",
+        use_container_width=True,
+        disabled=["Netto-Stunden"],
+        key=f"tickets_table_{clean_place}_{ticket_month}_{ticket_year}"
+    )
+
+    edited_tickets_df = edited_tickets_df.astype(object)
+
+    total_tickets_sum = 0.0
+    for index, row in edited_tickets_df.iterrows():
+      row_net = 0.0
+      for i in range(1, 5):
         b_str = str(row.get(f"T{i}_Beginn", "")).strip()
         e_str = str(row.get(f"T{i}_Ende", "")).strip()
 
-        if b_str and e_str and b_str != "nan" and e_str != "nan":
+        if b_str and e_str and b_str.lower() not in ("nan", "none") and e_str.lower() not in ("nan", "none"):
           for fmt in ("%H:%M", "%H.%M", "%H"):
             try:
               t1 = datetime.strptime(b_str.replace(".", ":"), fmt)
               t2 = datetime.strptime(e_str.replace(".", ":"), fmt)
+              if t2 < t1:
+                t2 += timedelta(days=1)
               gh = (t2 - t1).total_seconds() / 3600
               if gh > 0:
                 row_net += gh
               break
-            except:
+            except Exception:
               continue
 
-    edited_tickets_df.at[index, "Netto-Stunden"] = round(row_net, 2)
-    total_tickets_sum += row_net
+      edited_tickets_df.at[index, "Netto-Stunden"] = round(row_net, 2)
+      total_tickets_sum += row_net
 
-  st.markdown("---")
-  col_t1, col_t2 = st.columns([2, 1])
-  with col_t1:
-    pdf_tickets_data = generate_tickets_pdf(ticket_month, ticket_year, edited_tickets_df, total_tickets_sum)
-    st.download_button(t["pdf_btn"], pdf_tickets_data, f"Tickets_{ticket_month}_{ticket_year}.pdf", "application/pdf", key="p7_pdf_btn")
-    
-    if st.button("💾 Speichern / حفظ", key="tickets_save_btn"):
-      save_tickets_data(ticket_month, ticket_year, edited_tickets_df)
-      st.success("Erfolgreich gespeichert! / تم الحفظ بنجاح")
-  with col_t2:
-    st.metric("Gesamtsumme:", f"{total_tickets_sum:.2f} St.")
+    st.markdown("---")
+    col_t1, col_t2, col_t3 = st.columns([2, 1, 1])
+    with col_t1:
+      pdf_tickets_data = generate_tickets_pdf(ticket_month, ticket_year, edited_tickets_df, total_tickets_sum)
+      st.download_button(
+          t["pdf_btn"],
+          pdf_tickets_data,
+          f"Tickets_{clean_place}_{ticket_month}_{ticket_year}.pdf",
+          "application/pdf",
+          key="p7_pdf_btn"
+      )
+    with col_t2:
+      if st.button("💾 Speichern / حفظ", key="tickets_save_btn"):
+        try:
+          clean_save_df = edited_tickets_df.fillna("")
+          content_str = clean_save_df.to_json(orient="records", force_ascii=False)
+          existing = (
+              supabase.table("tickets_data")
+              .select("place")
+              .eq("place", clean_place)
+              .eq("month", ticket_month)
+              .eq("year", int(ticket_year))
+              .limit(1)
+              .execute()
+          )
+          if existing.data and len(existing.data) > 0:
+            supabase.table("tickets_data").update({"content": content_str}).eq("place", clean_place).eq("month", ticket_month).eq("year", int(ticket_year)).execute()
+          else:
+            supabase.table("tickets_data").insert({
+                "place": clean_place,
+                "month": ticket_month,
+                "year": int(ticket_year),
+                "content": content_str
+            }).execute()
+
+          st.session_state[cache_key] = clean_save_df
+          st.success("Erfolgreich gespeichert! / تم الحفظ بنجاح")
+        except Exception as e:
+          st.error(f"Fehler beim Speichern: {e}")
+    with col_t3:
+      st.metric("Gesamtsumme:", f"{total_tickets_sum:.2f} St.")
+
+
+
 
 # ---------------------------------------------------------
 # الصفحة الثامنة: جدول القطارات (Zug-Fahrten) - مربوطة بالمدن
 # ---------------------------------------------------------
 elif page == t["p8"]:
-    st.title("🚆 Clean & Care GmbH - Zug-Fahrten")
-    st.markdown("**Am Messezentrum 6, 5020 Salzburg**")
+  import calendar
+  from datetime import timedelta
 
-    cities_list = load_cities()
+  st.title("🚆 Clean & Care GmbH - Zug-Fahrten")
+  st.markdown("**Am Messezentrum 6, 5020 Salzburg**")
 
-    col_c, col_m, col_y = st.columns(3)
-    with col_c:
-        selected_city = st.selectbox(t["city_label"], cities_list, key="train_city_select")
-    with col_m:
-        train_month = st.selectbox(t["month_label"], months_list_de, index=default_month_index, key="train_month_select")
-    with col_y:
-        train_year = st.selectbox(t["year_label"], years_list, index=default_year_index, key="train_year_select")
+  cities_list = load_cities()
 
-    city_employees = get_employees_by_city(selected_city)
+  col_c, col_m, col_y = st.columns(3)
+  with col_c:
+    train_city = st.selectbox(t["city_label"], cities_list, key="train_city_select")
+  with col_m:
+    train_month = st.selectbox(t["month_label"], months_list_de, index=default_month_index, key="train_month_select")
+  with col_y:
+    train_year = st.selectbox(t["year_label"], years_list, index=default_year_index, key="train_year_select")
 
-    if city_employees:
-        train_emp = st.selectbox(t["emp_label"], city_employees, key="train_emp_select")
-        st.subheader(f"Zug-Fahrten für: {train_emp} ({train_month} {train_year})")
+  city_employees = get_employees_by_city(train_city)
 
-        trains_options = ["", "Zug 1", "Zug 2", "Zug 3", "Zug 4", "Zug 5"]
+  col_emp, _ = st.columns([1, 2])
+  with col_emp:
+    train_emp = (
+        st.selectbox(t["emp_label"], city_employees, key="train_emp_select")
+        if city_employees
+        else st.warning("Keine Mitarbeiter in dieser Stadt")
+    )
 
-        import calendar
-        months_map_de = {
-            "Januar": 1, "Februar": 2, "März": 3, "April": 4,
-            "Mai": 5, "Juni": 6, "Juli": 7, "August": 8,
-            "September": 9, "Oktober": 10, "November": 11, "Dezember": 12
-        }
-        m_num = months_map_de.get(train_month, 10)
-        try:
-            days_count = calendar.monthrange(int(train_year), m_num)[1]
-        except:
-            days_count = 31
+  def _calc_slot_hours(v_val, b_val):
+    v_str = str(v_val or "").strip()
+    b_str = str(b_val or "").strip()
+    if not v_str or not b_str or v_str.lower() in ("nan", "none") or b_str.lower() in ("nan", "none"):
+      return 0.0
+    for fmt in ("%H:%M", "%H.%M", "%H"):
+      try:
+        t1 = datetime.strptime(v_str.replace(".", ":"), fmt)
+        t2 = datetime.strptime(b_str.replace(".", ":"), fmt)
+        if t2 < t1:
+          t2 += timedelta(days=1)
+        diff = (t2 - t1).total_seconds() / 3600.0
+        return diff if diff > 0 else 0.0
+      except Exception:
+        continue
+    return 0.0
 
-        existing_data = []
-        try:
-            res = supabase.table("trains_data")\
-                .select("*")\
-                .eq("emp", train_emp)\
-                .eq("month", train_month)\
-                .eq("year", int(train_year))\
-                .execute()
-            existing_data = res.data if res.data else []
-        except Exception as e:
-            st.warning(f"ملاحظة: {e}")
+  def _extract_day_night_from_df(df_obj):
+    d_sum = 0.0
+    n_sum = 0.0
+    if df_obj is None or df_obj.empty:
+      return 0.0, 0.0, 0.0
+    for _, r in df_obj.iterrows():
+      for idx in (1, 2, 3):
+        d_sum += _calc_slot_hours(r.get(f"Von {idx}", ""), r.get(f"Bis {idx}", ""))
+      for idx in (4, 5):
+        n_sum += _calc_slot_hours(r.get(f"Von {idx}", ""), r.get(f"Bis {idx}", ""))
+    d_sum = round(d_sum, 2)
+    n_sum = round(n_sum, 2)
+    t_sum = round(d_sum + n_sum, 2)
+    return d_sum, n_sum, t_sum
 
-        saved_df = None
-        if existing_data and "content" in existing_data[0]:
-            try:
-                content_json = json.loads(existing_data[0]["content"])
-                saved_df = pd.DataFrame(content_json)
-            except:
-                pass
+  months_map_de = {
+      "Januar": 1,
+      "Februar": 2,
+      "März": 3,
+      "April": 4,
+      "Mai": 5,
+      "Juni": 6,
+      "Juli": 7,
+      "August": 8,
+      "September": 9,
+      "Oktober": 10,
+      "November": 11,
+      "Dezember": 12,
+  }
+  m_num = months_map_de.get(train_month, 10)
+  try:
+    days_count = calendar.monthrange(int(train_year), m_num)[1]
+  except Exception:
+    days_count = 31
 
-        if saved_df is not None and not saved_df.empty:
-            default_trains_df = saved_df
-            for i in range(1, 6):
-                if f"Zug {i}" not in default_trains_df.columns:
-                    default_trains_df[f"Zug {i}"] = ""
-                if f"Verspätung {i}" not in default_trains_df.columns:
-                    default_trains_df[f"Verspätung {i}"] = 0
-        else:
-            trains_rows = []
-            for day in range(1, days_count + 1):
-                row_data = {"Datum": str(day)}
-                for i in range(1, 6):
-                    row_data[f"Zug {i}"] = ""
-                    row_data[f"Von {i}"] = ""
-                    row_data[f"Bis {i}"] = ""
-                row_data["Gesamtstunden"] = 0.0
-                trains_rows.append(row_data)
-            default_trains_df = pd.DataFrame(trains_rows)
+  if city_employees and train_emp:
+    st.subheader(f"Zug-Fahrten für: {train_emp} ({train_month} {train_year})")
 
-        edited_trains_df = st.data_editor(
-            default_trains_df,
-            num_rows="fixed",
-            use_container_width=True,
-            key=f"trains_table_{train_emp}_{train_month}_{train_year}",
-            column_config={
-                "Zug 1": st.column_config.SelectboxColumn("Zug 1", options=trains_options),
-                "Zug 2": st.column_config.SelectboxColumn("Zug 2", options=trains_options),
-                "Zug 3": st.column_config.SelectboxColumn("Zug 3", options=trains_options),
-                "Zug 4": st.column_config.SelectboxColumn("Zug 4", options=trains_options),
-                "Zug 5": st.column_config.SelectboxColumn("Zug 5", options=trains_options),
-            }
-        )
+    trains_options = ["", "Zug 1", "Zug 2", "Zug 3", "Zug 4", "Zug 5"]
 
-        edited_trains_df = edited_trains_df.astype(object)
+    existing_data = []
+    try:
+      res = (
+          supabase.table("trains_data")
+          .select("*")
+          .eq("emp", train_emp)
+          .eq("month", train_month)
+          .eq("year", int(train_year))
+          .execute()
+      )
+      existing_data = res.data if res.data else []
+    except Exception as e:
+      st.warning(f"Hinweis: {e}")
 
-        total_trains_sum = 0.0
-        for index, row in edited_trains_df.iterrows():
-            day_total_hrs = 0.0
-            for i in range(1, 6):
-                v_str = str(row.get(f"Von {i}", "")).strip()
-                b_str = str(row.get(f"Bis {i}", "")).strip()
+    saved_df = None
+    if existing_data and "content" in existing_data[0]:
+      try:
+        content_json = json.loads(existing_data[0]["content"])
+        saved_df = pd.DataFrame(content_json)
+      except Exception:
+        pass
 
-                if v_str and b_str and v_str != "nan" and b_str != "nan":
-                    for fmt in ("%H:%M", "%H.%M", "%H"):
-                        try:
-                            t1 = datetime.strptime(v_str.replace(".", ":"), fmt)
-                            t2 = datetime.strptime(b_str.replace(".", ":"), fmt)
-                            
-                            if t2 < t1:
-                                t2 += timedelta(days=1)
-
-                            diff = (t2 - t1).total_seconds() / 3600.0
-                            if diff > 0:
-                                day_total_hrs += diff
-                            break
-                        except:
-                            continue
-            
-            total_trains_sum += day_total_hrs
-            edited_trains_df.at[index, "Gesamtstunden"] = round(day_total_hrs, 2)
-
-        col_b1, col_b2, col_b3 = st.columns([1.5, 1.5, 1])
-        
-        with col_b1:
-            if st.button("💾 Speichern / حفظ ساعات القطار", type="primary", key="save_trains_btn"):
-                try:
-                    content_str = json.dumps(edited_trains_df.to_dict(orient="list"), ensure_ascii=False)
-                    supabase.table("trains_data").upsert({
-                        "emp": train_emp,
-                        "month": train_month,
-                        "year": int(train_year),
-                        "content": content_str
-                    }).execute()
-                    st.success("✅ تم حفظ ساعات القطار في جدول trains_data بنجاح!")
-                except Exception as e:
-                    st.error(f"حدث خطأ أثناء الحفظ: {e}")
-        
-        with col_b2:
-            csv_data = edited_trains_df.to_csv(index=False).encode('utf-8')
-            st.download_button(
-                label="📥 Zug-Stunden exportieren",
-                data=csv_data,
-                file_name=f"Zugstunden_{train_emp}_{train_month}_{train_year}.csv",
-                mime="text/csv",
-                key="export_trains_btn"
-            )
-        with col_b3:
-            st.metric("Gesamtsumme:", f"{total_trains_sum:.2f} St.")
+    if saved_df is not None and not saved_df.empty:
+      default_trains_df = saved_df
+      for i in range(1, 6):
+        if f"Zug {i}" not in default_trains_df.columns:
+          default_trains_df[f"Zug {i}"] = ""
+        if f"Von {i}" not in default_trains_df.columns:
+          default_trains_df[f"Von {i}"] = ""
+        if f"Bis {i}" not in default_trains_df.columns:
+          default_trains_df[f"Bis {i}"] = ""
+      if "Tagstunden" not in default_trains_df.columns:
+        default_trains_df["Tagstunden"] = 0.0
+      if "Nachtstunden" not in default_trains_df.columns:
+        default_trains_df["Nachtstunden"] = 0.0
+      if "Gesamtstunden" not in default_trains_df.columns:
+        default_trains_df["Gesamtstunden"] = 0.0
     else:
-        st.warning("لا يوجد عمال مرتبطون بهذه المدينة حالياً.")
+      trains_rows = []
+      for day in range(1, days_count + 1):
+        row_data = {"Datum": str(day)}
+        for i in range(1, 6):
+          row_data[f"Zug {i}"] = ""
+          row_data[f"Von {i}"] = ""
+          row_data[f"Bis {i}"] = ""
+        row_data["Tagstunden"] = 0.0
+        row_data["Nachtstunden"] = 0.0
+        row_data["Gesamtstunden"] = 0.0
+        trains_rows.append(row_data)
+      default_trains_df = pd.DataFrame(trains_rows)
+
+    edited_trains_df = st.data_editor(
+        default_trains_df,
+        num_rows="fixed",
+        use_container_width=True,
+        key=f"trains_table_{train_emp}_{train_month}_{train_year}",
+        column_config={
+            "Zug 1": st.column_config.SelectboxColumn("Zug 1", options=trains_options),
+            "Zug 2": st.column_config.SelectboxColumn("Zug 2", options=trains_options),
+            "Zug 3": st.column_config.SelectboxColumn("Zug 3", options=trains_options),
+            "Zug 4": st.column_config.SelectboxColumn("Zug 4", options=trains_options),
+            "Zug 5": st.column_config.SelectboxColumn("Zug 5", options=trains_options),
+        },
+    )
+
+    edited_trains_df = edited_trains_df.astype(object)
+
+    emp_day_sum = 0.0
+    emp_night_sum = 0.0
+    total_trains_sum = 0.0
+
+    for index, row in edited_trains_df.iterrows():
+      day_part_hrs = 0.0
+      night_part_hrs = 0.0
+
+      for i in (1, 2, 3):
+        day_part_hrs += _calc_slot_hours(row.get(f"Von {i}", ""), row.get(f"Bis {i}", ""))
+
+      for i in (4, 5):
+        night_part_hrs += _calc_slot_hours(row.get(f"Von {i}", ""), row.get(f"Bis {i}", ""))
+
+      row_total = day_part_hrs + night_part_hrs
+      emp_day_sum += day_part_hrs
+      emp_night_sum += night_part_hrs
+      total_trains_sum += row_total
+
+      edited_trains_df.at[index, "Tagstunden"] = round(day_part_hrs, 2)
+      edited_trains_df.at[index, "Nachtstunden"] = round(night_part_hrs, 2)
+      edited_trains_df.at[index, "Gesamtstunden"] = round(row_total, 2)
+
+    emp_day_sum = round(emp_day_sum, 2)
+    emp_night_sum = round(emp_night_sum, 2)
+    total_trains_sum = round(total_trains_sum, 2)
+
+    col_b1, col_b2 = st.columns([1.5, 1.5])
+
+    with col_b1:
+      if st.button("💾 Speichern", type="primary", key="save_trains_btn"):
+        try:
+          content_str = json.dumps(edited_trains_df.to_dict(orient="list"), ensure_ascii=False)
+          supabase.table("trains_data").upsert({
+              "emp": train_emp,
+              "month": train_month,
+              "year": int(train_year),
+              "content": content_str,
+          }).execute()
+          st.success("Zugstunden erfolgreich gespeichert.")
+        except Exception as e:
+          st.error(f"Fehler beim Speichern: {e}")
+
+    with col_b2:
+      pdf_trains_data = generate_trains_pdf(
+          train_emp, train_city, train_month, int(train_year), edited_trains_df, total_trains_sum
+      )
+      st.download_button(
+          label=t["pdf_btn"],
+          data=pdf_trains_data,
+          file_name=f"Zugstunden_{train_emp}_{train_month}_{int(train_year)}.pdf",
+          mime="application/pdf",
+          key="p8_trains_pdf_btn",
+      )
+
+    st.markdown("#### Mitarbeiter-Übersicht")
+    emp_m1, emp_m2, emp_m3 = st.columns(3)
+    with emp_m1:
+      st.metric("Tagstunden (1–3):", f"{emp_day_sum:.2f} St.")
+    with emp_m2:
+      st.metric("Nachtstunden (4–5):", f"{emp_night_sum:.2f} St.")
+    with emp_m3:
+      st.metric("Gesamtsumme:", f"{total_trains_sum:.2f} St.")
+
+  # ==========================================================
+  # Zugstunden nach Stadt + Mitarbeiter-Tabelle (nur aktive)
+  # ==========================================================
+  st.markdown("---")
+  st.subheader(f"Zugstunden nach Stadt ({train_month} {int(train_year)})")
+
+  cities_for_trains = [""] + load_cities()
+  selected_train_city = st.selectbox(
+      "Stadt auswählen:",
+      cities_for_trains,
+      key="p8_city_workers_summary_select",
+  )
+
+  if selected_train_city:
+    clean_city = str(selected_train_city).strip()
+    city_emp_list = [str(e).strip() for e in get_employees_by_city(clean_city) if str(e).strip()]
+
+    try:
+      res_all_trains = (
+          supabase.table("trains_data")
+          .select("emp, content")
+          .eq("month", train_month)
+          .eq("year", int(train_year))
+          .execute()
+      )
+      month_train_rows = res_all_trains.data if res_all_trains.data else []
+    except Exception:
+      month_train_rows = []
+
+    emp_hours_map = {}
+    for t_row in month_train_rows:
+      emp_n = str(t_row.get("emp") or "").strip()
+      if not emp_n:
+        continue
+      raw_c = t_row.get("content")
+      if not raw_c:
+        continue
+      try:
+        parsed_c = json.loads(raw_c) if isinstance(raw_c, str) else raw_c
+        df_c = pd.DataFrame(parsed_c)
+        d_h, n_h, t_h = _extract_day_night_from_df(df_c)
+        emp_hours_map[emp_n] = (d_h, n_h, t_h)
+      except Exception:
+        pass
+
+    workers_summary_rows = []
+    all_workers_day_sum = 0.0
+    all_workers_night_sum = 0.0
+    all_workers_total_sum = 0.0
+
+    for emp_name in city_emp_list:
+      d_val, n_val, t_val = emp_hours_map.get(emp_name, (0.0, 0.0, 0.0))
+      if t_val <= 0:
+        continue
+      all_workers_day_sum += d_val
+      all_workers_night_sum += n_val
+      all_workers_total_sum += t_val
+      workers_summary_rows.append({
+          "Mitarbeiter": emp_name,
+          "Tagstunden (1–3)": f"{d_val:.2f} St.",
+          "Nachtstunden (4–5)": f"{n_val:.2f} St.",
+          "Gesamtstunden": f"{t_val:.2f} St.",
+      })
+
+    all_workers_day_sum = round(all_workers_day_sum, 2)
+    all_workers_night_sum = round(all_workers_night_sum, 2)
+    all_workers_total_sum = round(all_workers_total_sum, 2)
+
+    if workers_summary_rows:
+      df_city_workers = pd.DataFrame(workers_summary_rows)
+      st.dataframe(df_city_workers, use_container_width=True, hide_index=True)
+    else:
+      st.info("Keine aktiven Zugstunden für Mitarbeiter in dieser Stadt vorhanden.")
+
+    st.markdown(f"#### Gesamtsumme ({clean_city})")
+    tot_c1, tot_c2, tot_c3 = st.columns(3)
+    with tot_c1:
+      st.metric("Tagstunden gesamt:", f"{all_workers_day_sum:.2f} St.")
+    with tot_c2:
+      st.metric("Nachtstunden gesamt:", f"{all_workers_night_sum:.2f} St.")
+    with tot_c3:
+      st.metric("Gesamtstunden:", f"{all_workers_total_sum:.2f} St.")
+
 #---------------------------------------------
 #Lager
 #---------------------------------------------
-elif page == t["p9"]: 
-  import pandas as pd
-
+elif page == t["p9"]:
   st.title("📦 Clean & Care GmbH - Lager- & Materialverwaltung")
   st.markdown("**Am Messezentrum 6, 5020 Salzburg**")
+
+  # تحميل بيانات المخزون الرئيسي مرة واحدة في session_state
+  if "main_inv_cache" not in st.session_state:
+    try:
+      res_inv = supabase.table("inventory").select("*").order("id").execute()
+      st.session_state["main_inv_cache"] = res_inv.data if res_inv.data else []
+    except Exception as e:
+      st.error(f"Fehler beim Laden des Lagers: {e}")
+      st.session_state["main_inv_cache"] = []
+
+  # تحميل بيانات توزيع الأماكن مرة واحدة في session_state
+  if "place_inv_cache" not in st.session_state:
+    try:
+      res_p_all = supabase.table("place_inventory").select("*").execute()
+      st.session_state["place_inv_cache"] = res_p_all.data if res_p_all.data else []
+    except Exception as e:
+      st.error(f"Fehler beim Laden der Objektdaten: {e}")
+      st.session_state["place_inv_cache"] = []
+
+  inventory_data = st.session_state["main_inv_cache"]
 
   # =========================================================
   # الجزء الأول: الجدول الرئيسي للمخزون (70 سطراً)
   # =========================================================
   st.subheader("1. Hauptlager (70 Zeilen)")
 
-  inventory_data = []
-  try:
-      res_inv = supabase.table("inventory").select("*").order("id").execute()
-      if res_inv.data:
-          inventory_data = res_inv.data
-  except Exception as e:
-      st.error(f"Fehler beim Laden des Lagers: {e}")
-
-  # تجهيز 70 سطراً (فارغة للإدخال اليدوي مع تعبئة المحفوظ مسبقاً)
   rows_list = []
   for i in range(70):
-      if i < len(inventory_data):
-          item = inventory_data[i]
-          rows_list.append({
-              "Nr.": i + 1,
-              "Materialname": item.get("material", ""),
-              "Kategorie": item.get("category", ""),
-              "Gesamtbestand": int(item.get("gesamtbestand") or 0),
-              "Aktueller Bestand": int(item.get("aktueller_bestand") or 0)
-          })
-      else:
-          rows_list.append({
-              "Nr.": i + 1,
-              "Materialname": "",
-              "Kategorie": "",
-              "Gesamtbestand": 0,
-              "Aktueller Bestand": 0
-          })
+    if i < len(inventory_data):
+      item = inventory_data[i]
+      rows_list.append({
+          "Nr.": i + 1,
+          "Materialname": str(item.get("material") or "").strip(),
+          "Kategorie": str(item.get("category") or "").strip(),
+          "Gesamtbestand": int(item.get("gesamtbestand") or 0),
+          "Aktueller Bestand": int(item.get("aktueller_bestand") or 0),
+      })
+    else:
+      rows_list.append({
+          "Nr.": i + 1,
+          "Materialname": "",
+          "Kategorie": "",
+          "Gesamtbestand": 0,
+          "Aktueller Bestand": 0,
+      })
 
   inv_df = pd.DataFrame(rows_list)
 
@@ -1756,26 +3028,47 @@ elif page == t["p9"]:
       inv_df,
       num_rows="fixed",
       use_container_width=True,
-      disabled=["Nr."],
-      key="main_inventory_70_table"
+      disabled=["Nr.", "Aktueller Bestand"],
+      key="main_inventory_70_table",
   )
 
   if st.button("💾 Hauptlager speichern", key="save_main_inv_btn"):
-      try:
-          supabase.table("inventory").delete().neq("id", 0).execute()
-          for _, row in edited_inv_df.iterrows():
-              mat_name = str(row["Materialname"]).strip()
-              if mat_name and mat_name != "nan":
-                  supabase.table("inventory").insert({
-                      "material": mat_name,
-                      "category": str(row["Kategorie"]).strip(),
-                      "gesamtbestand": int(row["Gesamtbestand"]) if pd.notna(row["Gesamtbestand"]) else 0,
-                      "aktueller_bestand": int(row["Aktueller Bestand"]) if pd.notna(row["Aktueller Bestand"]) else 0
-                  }).execute()
-          st.success("Hauptlager erfolgreich gespeichert!")
-          st.rerun()
-      except Exception as e:
-          st.error(f"Fehler beim Speichern: {e}")
+    try:
+      distributed_map = {}
+      for d_item in st.session_state.get("place_inv_cache", []):
+        m_key = str(d_item.get("material") or "").strip()
+        if m_key:
+          distributed_map[m_key] = distributed_map.get(m_key, 0) + int(d_item.get("menge") or 0)
+
+      seen_materials = set()
+      to_insert = []
+
+      for _, row in edited_inv_df.iterrows():
+        mat_name = str(row["Materialname"]).strip()
+        if mat_name and mat_name.lower() != "nan" and mat_name not in seen_materials:
+          seen_materials.add(mat_name)
+          ges_val = int(row["Gesamtbestand"]) if pd.notna(row["Gesamtbestand"]) else 0
+          already_dist = distributed_map.get(mat_name, 0)
+          akt_val = max(0, ges_val - already_dist)
+
+          to_insert.append({
+              "material": mat_name,
+              "category": str(row["Kategorie"]).strip(),
+              "gesamtbestand": ges_val,
+              "aktueller_bestand": akt_val,
+          })
+
+      supabase.table("inventory").delete().neq("id", 0).execute()
+      if to_insert:
+        res_ins = supabase.table("inventory").insert(to_insert).execute()
+        st.session_state["main_inv_cache"] = res_ins.data if res_ins.data else to_insert
+      else:
+        st.session_state["main_inv_cache"] = []
+
+      st.success("Hauptlager erfolgreich gespeichert und Bestände synchronisiert!")
+      st.rerun()
+    except Exception as e:
+      st.error(f"Fehler beim Speichern: {e}")
 
   st.markdown("---")
 
@@ -1788,73 +3081,103 @@ elif page == t["p9"]:
   selected_objekt = st.selectbox("Objekt / Ort auswählen:", places_list, key="inv_place_select")
 
   if selected_objekt:
-      # جلب المواد المحفوظة في المخزن لاختيارها
-      available_materials = [
-          str(r["Materialname"]).strip() 
-          for _, r in edited_inv_df.iterrows() 
-          if str(r["Materialname"]).strip() and str(r["Materialname"]).strip() != "nan"
-      ]
+    clean_objekt = str(selected_objekt).strip()
+    saved_materials_map = {}
+    for item in st.session_state.get("main_inv_cache", []):
+      m_name = str(item.get("material") or "").strip()
+      if m_name:
+        saved_materials_map[m_name] = int(item.get("aktueller_bestand") or 0)
 
-      # نموذج إضافة مادة للمكان المختار مع خصمها تلقائياً من المخزن
-      with st.container():
-          st.markdown(f"**Material an `{selected_objekt}` ausgeben:**")
-          c1, c2, c3 = st.columns([2, 1, 1])
-          with c1:
-              chosen_mat = st.selectbox("Material auswählen:", [""] + available_materials, key="dist_mat_select")
-          with c2:
-              dist_qty = st.number_input("Menge:", min_value=1, value=1, step=1, key="dist_qty_input")
-          with c3:
-              st.write("")
-              st.write("")
-              if st.button("➕ Hinzufügen & vom Lager abziehen", key="add_to_place_btn"):
-                  if chosen_mat:
-                      try:
-                          # 1. التحقق من الكمية المتوفرة في Supabase وخصمها
-                          res_m = supabase.table("inventory").select("*").eq("material", chosen_mat).execute()
-                          if res_m.data:
-                              db_item = res_m.data[0]
-                              current_stock = int(db_item.get("aktueller_bestand") or 0)
-                              mat_cat = db_item.get("category", "")
+    material_options = [""] + [f"{m} (Verfügbar: {qty})" for m, qty in saved_materials_map.items()]
 
-                              if current_stock >= dist_qty:
-                                  new_stock = current_stock - int(dist_qty)
-                                  supabase.table("inventory").update({"aktueller_bestand": new_stock}).eq("id", db_item["id"]).execute()
+    with st.container():
+      st.markdown(f"**Material an `{clean_objekt}` ausgeben:**")
+      c1, c2, c3 = st.columns([2, 1, 1])
+      with c1:
+        chosen_option = st.selectbox("Material auswählen:", material_options, key="dist_mat_select")
+      with c2:
+        dist_qty = st.number_input("Menge:", min_value=1, value=1, step=1, key="dist_qty_input")
+      with c3:
+        st.write("")
+        st.write("")
+        if st.button("➕ Hinzufügen & vom Lager abziehen", key="add_to_place_btn"):
+          if chosen_option:
+            chosen_mat = chosen_option.split(" (Verfügbar:")[0].strip()
+            try:
+              res_m = supabase.table("inventory").select("*").eq("material", chosen_mat).limit(1).execute()
+              if res_m.data:
+                db_item = res_m.data[0]
+                current_stock = int(db_item.get("aktueller_bestand") or 0)
+                mat_cat = str(db_item.get("category") or "").strip()
 
-                                  # 2. إضافة أو تحديث الكمية المستلمة في جدول المكان
-                                  res_p = supabase.table("place_inventory").select("*").eq("place", selected_objekt).eq("material", chosen_mat).execute()
-                                  if res_p.data:
-                                      old_qty = int(res_p.data[0].get("menge") or 0)
-                                      supabase.table("place_inventory").update({"menge": old_qty + int(dist_qty)}).eq("id", res_p.data[0]["id"]).execute()
-                                  else:
-                                      supabase.table("place_inventory").insert({
-                                          "place": selected_objekt,
-                                          "material": chosen_mat,
-                                          "category": mat_cat,
-                                          "menge": int(dist_qty)
-                                      }).execute()
+                if current_stock >= dist_qty:
+                  new_stock = current_stock - int(dist_qty)
+                  supabase.table("inventory").update({"aktueller_bestand": new_stock}).eq("id", db_item["id"]).execute()
 
-                                  st.success(f"{dist_qty}x {chosen_mat} wurde an {selected_objekt} zugewiesen und vom Lager abgezogen!")
-                                  st.rerun()
-                              else:
-                                  st.error(f"Nicht genug Bestand im Lager! Verfügbar: {current_stock}")
-                          else:
-                              st.warning("Bitte speichern Sie das Hauptlager zuerst, bevor Sie Material verteilen.")
-                      except Exception as e:
-                          st.error(f"Fehler bei der Verteilung: {e}")
+                  # تحديث الكاش الرئيسي للمخزون
+                  for m_cache in st.session_state.get("main_inv_cache", []):
+                    if str(m_cache.get("material") or "").strip() == chosen_mat:
+                      m_cache["aktueller_bestand"] = new_stock
+                      break
 
-      # عرض جدول المواد المستلمة لهذا المكان
-      st.markdown(f"**Bereits erhaltene Materialien in `{selected_objekt}`:**")
-      try:
-          res_place_inv = supabase.table("place_inventory").select("*").eq("place", selected_objekt).execute()
-          if res_place_inv.data:
-              p_df = pd.DataFrame(res_place_inv.data)
-              place_items_df = p_df[["material", "category", "menge"]].copy()
-              place_items_df.columns = ["Materialname", "Kategorie", "Erhaltene Menge"]
-              st.dataframe(place_items_df, use_container_width=True, hide_index=True)
-          else:
-              st.info("Für dieses Objekt wurden noch keine Materialien eingetragen.")
-      except Exception as e:
-          st.error(f"Fehler beim Laden der Objektdaten: {e}")
+                  res_p = (
+                      supabase.table("place_inventory")
+                      .select("*")
+                      .eq("place", clean_objekt)
+                      .eq("material", chosen_mat)
+                      .limit(1)
+                      .execute()
+                  )
+                  if res_p.data:
+                    old_qty = int(res_p.data[0].get("menge") or 0)
+                    updated_qty = old_qty + int(dist_qty)
+                    supabase.table("place_inventory").update({"menge": updated_qty}).eq("id", res_p.data[0]["id"]).execute()
+
+                    for p_cache in st.session_state.get("place_inv_cache", []):
+                      if (
+                          str(p_cache.get("place") or "").strip() == clean_objekt
+                          and str(p_cache.get("material") or "").strip() == chosen_mat
+                      ):
+                        p_cache["menge"] = updated_qty
+                        break
+                  else:
+                    new_p_row = {
+                        "place": clean_objekt,
+                        "material": chosen_mat,
+                        "category": mat_cat,
+                        "menge": int(dist_qty),
+                    }
+                    res_p_ins = supabase.table("place_inventory").insert(new_p_row).execute()
+                    inserted_p = res_p_ins.data[0] if res_p_ins.data else new_p_row
+                    st.session_state["place_inv_cache"].append(inserted_p)
+
+                  st.success(f"{dist_qty}x {chosen_mat} wurde an {clean_objekt} zugewiesen und vom Lager abgezogen!")
+                  st.rerun()
+                else:
+                  st.error(f"Nicht genug Bestand im Lager! Verfügbar: {current_stock}")
+              else:
+                st.warning("Bitte speichern Sie das Hauptlager zuerst, bevor Sie Material verteilen.")
+            except Exception as e:
+              st.error(f"Fehler bei der Verteilung: {e}")
+
+    # عرض جدول المواد المستلمة لهذا المكان من الكاش المحدّث
+    st.markdown(f"**Bereits erhaltene Materialien in `{clean_objekt}`:**")
+    obj_rows = [
+        {
+            "Materialname": str(r.get("material") or "").strip(),
+            "Kategorie": str(r.get("category") or "").strip(),
+            "Erhaltene Menge": int(r.get("menge") or 0),
+        }
+        for r in st.session_state.get("place_inv_cache", [])
+        if str(r.get("place") or "").strip() == clean_objekt
+    ]
+    if obj_rows:
+      place_items_df = pd.DataFrame(obj_rows)
+      st.dataframe(place_items_df, use_container_width=True, hide_index=True)
+    else:
+      st.info("Für dieses Objekt wurden noch keine Materialien eingetragen.")
+
+
 #---------------------------------------------------
 #kleidung
 #---------------------------------------------------
