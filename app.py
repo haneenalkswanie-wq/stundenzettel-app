@@ -4519,12 +4519,12 @@ elif page == t["p15"]:
   def _clean_latin_text(txt: str) -> str:
     """تنظيف النص وتحويل حروف Umlaut وß لتطبع بوضوح في PDF دون مشاكل."""
     umlaut_map = {
-        "ä": "ae",
-        "ö": "oe",
-        "ü": "ue",
-        "Ä": "Ae",
-        "Ö": "Oe",
-        "Ü": "Ue",
+        "ä": "a",
+        "ö": "o",
+        "ü": "u",
+        "Ä": "A",
+        "Ö": "O",
+        "Ü": "U",
         "ß": "ss",
     }
     ar_map = {
@@ -4554,8 +4554,8 @@ elif page == t["p15"]:
 
   def _group_rows_for_display(rows_list: list) -> list:
     """
-    تجميع الأماكن والأوقات للعامل نفسه بحيث تظهر كل واحدة تحت الأخرى بسطر مستقل،
-    ويبقى اسم العامل صافياً بدون عدد الأماكن.
+    - إذا للعامل مكان واحد: يعرض الوقت فقط بدون اسم المكان.
+    - إذا للعامل مكانان أو أكثر: يعرض الأماكن تحت بعضها، ويعرض في عمود الوقت اسم المكان مع الوقت لكل مكان تحت بعضه.
     """
     grouped_result = []
     emp_first_index = {}
@@ -4573,40 +4573,51 @@ elif page == t["p15"]:
         })
         continue
 
-      step_time = f"{ort_val}: {time_val}" if (ort_val and time_val) else time_val
-
       if raw_emp not in emp_first_index:
         emp_first_index[raw_emp] = len(grouped_result)
         grouped_result.append({
             "employee_name": raw_emp,
             "ort_steps": [ort_val] if ort_val else [],
-            "time_steps": [step_time] if step_time else [],
+            "raw_times": [time_val] if time_val else [],
+            "entries": [(ort_val, time_val)],
         })
       else:
         g_idx = emp_first_index[raw_emp]
         g_obj = grouped_result[g_idx]
         if ort_val:
           g_obj["ort_steps"].append(ort_val)
-        if step_time:
-          g_obj["time_steps"].append(step_time)
+        if time_val:
+          g_obj["raw_times"].append(time_val)
+        g_obj["entries"].append((ort_val, time_val))
 
     final_rows = []
     for item in grouped_result:
       if not item.get("employee_name"):
         final_rows.append(item)
       else:
+        entries = item.get("entries", [])
         ort_steps = item.get("ort_steps", [])
-        time_steps = item.get("time_steps", [])
+        raw_times = item.get("raw_times", [])
 
-        if len(ort_steps) > 1:
-          ort_txt = "\n".join([f"{idx_o + 1}) {o_name}" for idx_o, o_name in enumerate(ort_steps)])
+        if len(entries) > 1:
+          ort_txt = "\n".join(
+              [f"{idx_o + 1}) {o_name}" for idx_o, o_name in enumerate(ort_steps) if o_name]
+          )
+          time_lines = []
+          for idx_e, (o_n, t_n) in enumerate(entries, start=1):
+            if o_n and t_n:
+              time_lines.append(f"{idx_e}) {o_n}: {t_n}")
+            elif t_n:
+              time_lines.append(f"{idx_e}) {t_n}")
+          time_txt = "\n".join(time_lines)
         else:
           ort_txt = ort_steps[0] if ort_steps else ""
+          time_txt = raw_times[0] if raw_times else ""
 
         final_rows.append({
             "employee_name": item["employee_name"],
             "ort_combined": ort_txt,
-            "time_combined": "\n".join(time_steps),
+            "time_combined": time_txt,
         })
     return final_rows
 
@@ -4662,7 +4673,7 @@ elif page == t["p15"]:
             Paragraph(time_xml, cell_style),
         ])
 
-      tbl = Table(table_data, colWidths=[40, 210, 320, 250], repeatRows=1)
+      tbl = Table(table_data, colWidths=[40, 210, 310, 260], repeatRows=1)
       tbl.setStyle(TableStyle([
           ("BACKGROUND", (0, 0), (-1, 0), colors.HexColor("#1F4E78")),
           ("TEXTCOLOR", (0, 0), (-1, 0), colors.white),
