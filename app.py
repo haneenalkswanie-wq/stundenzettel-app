@@ -4516,13 +4516,63 @@ elif page == t["p15"]:
     except Exception:
       return None
 
-  def _safe_pdf_text(txt: str) -> str:
+  def _arabic_to_latin_readable(text: str) -> str:
+    """تحويل مقروء للعربية في حال عدم وجود خط عربي داخل بيئة توليد PDF."""
+    ar_map = {
+        "ا": "a", "أ": "a", "إ": "i", "آ": "aa", "ب": "b", "ت": "t", "ث": "th",
+        "ج": "j", "ح": "h", "خ": "kh", "د": "d", "ذ": "dh", "ر": "r", "ز": "z",
+        "س": "s", "ش": "sh", "ص": "s", "ض": "d", "ط": "t", "ظ": "z", "ع": "a",
+        "غ": "gh", "ف": "f", "ق": "q", "ك": "k", "ل": "l", "م": "m", "ن": "n",
+        "ه": "h", "ة": "a", "و": "w", "ؤ": "w", "ي": "y", "ى": "a", "ئ": "y",
+        "ء": "'", "ً": "", "ٌ": "", "ٍ": "", "َ": "", "ُ": "", "ِ": "", "ّ": "", "ْ": "",
+        "؟": "?", "،": ",", "؛": ";", "٠": "0", "١": "1", "٢": "2", "٣": "3", "٤": "4",
+        "٥": "5", "٦": "6", "٧": "7", "٨": "8", "٩": "9",
+    }
+    out = []
+    for ch in str(text or ""):
+      if ch in ar_map:
+        out.append(ar_map[ch])
+      elif ord(ch) < 128:
+        out.append(ch)
+      else:
+        out.append(" ")
+    return " ".join("".join(out).split())
+
+  def _prepare_pdf_text(txt: str, use_arabic_font: bool = False):
+    """تجهيز النص للـ PDF بحيث يخرج راكزاً سواء بالخط العربي أو البديل المقروء."""
     s = str(txt or "").strip()
+    if not s:
+      return ""
+    has_arabic = any("\u0600" <= ch <= "\u06FF" for ch in s)
+    if has_arabic and use_arabic_font:
+      try:
+        import arabic_reshaper
+        from bidi.algorithm import get_display
+        reshaped = arabic_reshaper.reshape(s)
+        return get_display(reshaped)
+      except Exception:
+        return _arabic_to_latin_readable(s)
+    if has_arabic:
+      return _arabic_to_latin_readable(s)
     try:
       s.encode("latin-1")
       return s
     except Exception:
-      return "".join(ch if ord(ch) < 128 else "?" for ch in s)
+      return "".join(ch if ord(ch) < 128 else " " for ch in s)
+
+  def _find_arabic_ttf_font():
+    import os
+    candidate_paths = [
+        "/usr/share/fonts/truetype/dejavu/DejaVuSans.ttf",
+        "/usr/share/fonts/truetype/noto/NotoNaskhArabic-Regular.ttf",
+        "/usr/share/fonts/truetype/noto/NotoSansArabic-Regular.ttf",
+        "C:/Windows/Fonts/arial.ttf",
+        "C:/Windows/Fonts/tahoma.ttf",
+    ]
+    for fp in candidate_paths:
+      if os.path.exists(fp):
+        return fp
+    return None
 
   def _build_city_plan_pdf(plan_dt: date, city_lbl: str, rows_list: list) -> bytes:
     try:
@@ -4530,7 +4580,23 @@ elif page == t["p15"]:
       from reportlab.lib import colors
       from reportlab.lib.pagesizes import A4, landscape
       from reportlab.lib.styles import getSampleStyleSheet
+      from reportlab.pdfbase import pdfmetrics
+      from reportlab.pdfbase.ttfonts import TTFont
       from reportlab.platypus import Paragraph, SimpleDocTemplate, Spacer, Table, TableStyle
+
+      font_name_regular = "Helvetica"
+      font_name_bold = "Helvetica-Bold"
+      use_ar_font = False
+
+      ttf_path = _find_arabic_ttf_font()
+      if ttf_path:
+        try:
+          pdfmetrics.registerFont(TTFont("CustomPlanFont", ttf_path))
+          font_name_regular = "CustomPlanFont"
+          font_name_bold = "CustomPlanFont"
+          use_ar_font = True
+        except Exception:
+          use_ar_font = False
 
       buf = BytesIO()
       doc = SimpleDocTemplate(
@@ -4542,31 +4608,48 @@ elif page == t["p15"]:
           rightMargin=24,
       )
       styles = getSampleStyleSheet()
-      story = []
+      normal_style = styles["Normal"].clone("PlanCellStyle")
+      normal_style.fontName = font_name_regular
+      normal_style.fontSize = 9
+      normal_style.leading = 13
 
-      title_txt = f"Clean & Care GmbH - Tagesplan ({city_lbl}) | {plan_dt.isoformat()}"
-      story.append(Paragraph(_safe_pdf_text(title_txt), styles["Title"]))
+      title_style = styles["Title"].clone("PlanTitleStyle")
+      title_style.fontName = font_name_bold
+      title_style.fontSize = 15
+
+      story = []
+      title_raw = f"Clean & Care GmbH - Tagesplan ({city_lbl}) | {plan_dt.isoformat()}"
+      story.append(Paragraph(_prepare_pdf_text(title_raw, use_ar_font), title_style))
       story.append(Spacer(1, 10))
 
-      table_data = [["#", "Zeit", "Ort", "Mitarbeiter", "Notiz"]]
+      header_row = [
+          Paragraph(_prepare_pdf_text("#", use_ar_font), normal_style),
+          Paragraph(_prepare_pdf_text("Zeit", use_ar_font), normal_style),
+          Paragraph(_prepare_pdf_text("Ort", use_ar_font), normal_style),
+          Paragraph(_prepare_pdf_text("Mitarbeiter", use_ar_font), normal_style),
+          Paragraph(_prepare_pdf_text("Notiz", use_ar_font), normal_style),
+      ]
+      table_data = [header_row]
+
       for idx_i, r_item in enumerate(rows_list, start=1):
         emp_val = str(r_item.get("employee_name") or "").strip() or "Offen / Nicht zugewiesen"
         ort_val = str(r_item.get("ort") or r_item.get("location_name") or "").strip()
         time_val = str(r_item.get("time_slot") or "").strip()
         note_val = str(r_item.get("notes") or "").strip()
+
         table_data.append([
-            str(idx_i),
-            _safe_pdf_text(time_val),
-            _safe_pdf_text(ort_val),
-            _safe_pdf_text(emp_val),
-            _safe_pdf_text(note_val),
+            Paragraph(_prepare_pdf_text(str(idx_i), use_ar_font), normal_style),
+            Paragraph(_prepare_pdf_text(time_val, use_ar_font), normal_style),
+            Paragraph(_prepare_pdf_text(ort_val, use_ar_font), normal_style),
+            Paragraph(_prepare_pdf_text(emp_val, use_ar_font), normal_style),
+            Paragraph(_prepare_pdf_text(note_val, use_ar_font), normal_style),
         ])
 
-      tbl = Table(table_data, colWidths=[35, 115, 220, 190, 260], repeatRows=1)
+      tbl = Table(table_data, colWidths=[35, 115, 200, 175, 295], repeatRows=1)
       tbl.setStyle(TableStyle([
           ("BACKGROUND", (0, 0), (-1, 0), colors.HexColor("#1F4E78")),
           ("TEXTCOLOR", (0, 0), (-1, 0), colors.white),
-          ("FONTNAME", (0, 0), (-1, 0), "Helvetica-Bold"),
+          ("FONTNAME", (0, 0), (-1, 0), font_name_bold),
           ("FONTSIZE", (0, 0), (-1, -1), 9),
           ("GRID", (0, 0), (-1, -1), 0.5, colors.grey),
           ("ROWBACKGROUNDS", (0, 1), (-1, -1), [colors.white, colors.HexColor("#F4F6F9")]),
@@ -4592,7 +4675,7 @@ elif page == t["p15"]:
             f"{idx_i}. [{time_val}] Ort: {ort_val} "
             f"| Mitarbeiter: {emp_val} | Notiz: {note_val}"
         )
-        lines.append(_safe_pdf_text(line_str))
+        lines.append(_prepare_pdf_text(line_str, False))
 
       def _esc_pdf(s: str) -> str:
         return s.replace("\\", "\\\\").replace("(", "\\(").replace(")", "\\)")
@@ -4778,8 +4861,8 @@ elif page == t["p15"]:
           placeholder="مثال: 08:00 - 12:00 أو 09:30",
       )
       notes_val = st.text_input(
-          "ملاحظات / Notiz:",
-          placeholder="مثال: فحص غرف / مفاتيح...",
+          "ملاحظات / Notiz (بالعربي):",
+          placeholder="مثال: فحص غرف أو تسليم مفاتيح...",
       )
 
     submitted_plan = st.form_submit_button(f"💾 حفظ في بلان ({selected_plan_city})")
@@ -4825,7 +4908,7 @@ elif page == t["p15"]:
           st.error(f"تعذر حفظ السطر في بلان المدينة: {exc}")
 
   # ----------------------------------------------------------
-  # 3) عرض بلان المدينة المختارة فقط + تعيين عامل لاحقاً + حذف + PDF
+  # 3) عرض بلان المدينة المختارة فقط + تجميع أماكن العامل المتكرر + تعيين عامل + حذف + PDF
   # ----------------------------------------------------------
   st.markdown("---")
   st.subheader(f"📋 بلان مدينة {selected_plan_city} المستقل — {selected_plan_date.isoformat()}")
@@ -4845,12 +4928,34 @@ elif page == t["p15"]:
     city_plan_rows = []
 
   if city_plan_rows:
+    # تجميع الأماكن والأوقات لكل عامل يظهر في أكثر من مكان خلال اليوم
+    emp_places_tracker = {}
+    for r_item in city_plan_rows:
+      emp_n = str(r_item.get("employee_name") or "").strip()
+      if not emp_n:
+        continue
+      ort_n = str(r_item.get("ort") or r_item.get("location_name") or "").strip()
+      tm_n = str(r_item.get("time_slot") or "").strip()
+      place_label = f"{ort_n} ({tm_n})" if tm_n else ort_n
+      emp_places_tracker.setdefault(emp_n, []).append(place_label)
+
+    multi_place_emps = {
+        e_k: p_list for e_k, p_list in emp_places_tracker.items() if len(p_list) > 1
+    }
+
+    if multi_place_emps:
+      st.warning("🔔 **تنبيه تعدد الأماكن للعامل (للتنبه والتنسيق):**")
+      for e_k, p_list in multi_place_emps.items():
+        st.write(f"• **{e_k}** موجود في **{len(p_list)}** أماكن: **{'  +  '.join(p_list)}**")
+
     city_table_data = []
     for idx_r, row_item in enumerate(city_plan_rows, start=1):
       raw_emp = str(row_item.get("employee_name") or "").strip()
       emp_lbl = raw_emp if raw_emp else "⏳ لم يُحدّد بعد"
       if raw_emp and raw_emp in absent_on_plan_day:
         emp_lbl = f"{raw_emp} ⚠️ ({absent_on_plan_day[raw_emp].get('type')})"
+      if raw_emp and raw_emp in multi_place_emps:
+        emp_lbl = f"{emp_lbl} 📌 ({len(multi_place_emps[raw_emp])} أماكن)"
       ort_lbl = str(row_item.get("ort") or row_item.get("location_name") or "").strip()
       city_table_data.append({
           "#": idx_r,
