@@ -2103,7 +2103,49 @@ elif page == t["p5"]:
   st.title("👥 Clean & Care GmbH - Mitarbeiter- & Städteverwaltung")
 
   employees_list = load_employees()
-  cities_list = load_cities()
+  cities_list = [c for c in load_cities() if str(c).strip().lower() != "ehemalige mitarbeiter"]
+
+  # جلب بيانات العمال من جدول employees (الاسم، المدينة، وحالة السابق إن وجدت)
+  emp_records_map = {}
+  has_is_former_col = False
+  try:
+    res_emps_full = supabase.table("employees").select("*").execute()
+    for r_e in (res_emps_full.data or []):
+      n_e = str(r_e.get("name") or "").strip()
+      if n_e:
+        emp_records_map[n_e] = r_e
+        if "is_former" in r_e or "status" in r_e:
+          has_is_former_col = True
+  except Exception:
+    pass
+
+  def _is_former_emp(emp_name: str) -> bool:
+    rec = emp_records_map.get(emp_name) or {}
+    if "is_former" in rec and rec.get("is_former") is not None:
+      return bool(rec.get("is_former"))
+    if "status" in rec and rec.get("status"):
+      return str(rec.get("status")).strip().lower() in ("former", "ehemalig", "inactive")
+    return False
+
+  def _set_former_status(emp_name: str, former_flag: bool) -> None:
+    clean_n = emp_name.strip()
+    if not clean_n:
+      return
+    if clean_n in emp_records_map:
+      if "is_former" in emp_records_map[clean_n]:
+        emp_records_map[clean_n]["is_former"] = former_flag
+      elif "status" in emp_records_map[clean_n]:
+        emp_records_map[clean_n]["status"] = "ehemalig" if former_flag else "aktiv"
+    try:
+      if "is_former" in (next(iter(emp_records_map.values()), {}) or {}):
+        supabase.table("employees").update({"is_former": former_flag}).eq("name", clean_n).execute()
+      elif "status" in (next(iter(emp_records_map.values()), {}) or {}):
+        supabase.table("employees").update({"status": "ehemalig" if former_flag else "aktiv"}).eq("name", clean_n).execute()
+    except Exception:
+      pass
+
+  active_employees_list = [e for e in employees_list if not _is_former_emp(e)]
+  former_employees_list = [e for e in employees_list if _is_former_emp(e)]
 
   tab1, tab2, tab3 = st.tabs([
       "Mitarbeiterverwaltung & Stadtzuweisung",
@@ -2112,13 +2154,10 @@ elif page == t["p5"]:
   ])
 
   with tab1:
-    if employees_list and cities_list:
-      # ---------------------------------------------------------
-      # 1. قسم ربط المدينة (تحديث المدينة فقط دون لمس max_hours)
-      # ---------------------------------------------------------
+    if active_employees_list and cities_list:
       st.subheader("Mitarbeiter-Stadtzuweisung")
       selected_emp_for_city = st.selectbox(
-          "Mitarbeiter auswählen:", employees_list, key="assign_emp_city"
+          "Mitarbeiter auswählen:", active_employees_list, key="assign_emp_city"
       )
 
       current_city = get_employee_city(selected_emp_for_city)
@@ -2156,9 +2195,6 @@ elif page == t["p5"]:
         st.rerun()
 
     st.markdown("---")
-    # ---------------------------------------------------------
-    # 2. إضافة عامل جديد (الاسم + المدينة فقط)
-    # ---------------------------------------------------------
     st.subheader("Neuen Mitarbeiter hinzufügen")
     new_emp_name = st.text_input("Name des Mitarbeiters:")
     default_emp_city = st.selectbox(
@@ -2197,9 +2233,46 @@ elif page == t["p5"]:
         st.rerun()
 
     st.markdown("---")
-    # ---------------------------------------------------------
-    # 3. حذف عامل
-    # ---------------------------------------------------------
+    st.subheader("نقل عامل إلى العمال السابقين (Ehemalige Mitarbeiter)")
+    if active_employees_list:
+      emp_to_archive = st.selectbox(
+          "اختر عاملاً لنقله إلى أرشيف العمال السابقين (مع الاحتفاظ ببياناته):",
+          active_employees_list,
+          key="archive_emp_select",
+      )
+      if st.button("📦 نقل إلى العمال السابقين", key="archive_emp_btn"):
+        _set_former_status(emp_to_archive, True)
+        st.success(f"تم نقل {emp_to_archive} إلى قائمة العمال السابقين مع حفظ بياناته.")
+        st.rerun()
+
+    st.markdown("---")
+    st.subheader("📂 أرشيف العمال السابقين (Ehemalige Mitarbeiter)")
+    show_former = st.checkbox("عرض أسماء وبيانات العمال السابقين", value=False, key="show_former_cb")
+    if show_former:
+      if former_employees_list:
+        former_rows = []
+        for f_emp in former_employees_list:
+          f_city = get_employee_city(f_emp) or (emp_records_map.get(f_emp) or {}).get("city") or "-"
+          former_rows.append({
+              "Mitarbeiter": f_emp,
+              "Letzte Stadt": f_city,
+              "Status": "Ehemalig",
+          })
+        st.dataframe(pd.DataFrame(former_rows), use_container_width=True, hide_index=True)
+
+        emp_to_restore = st.selectbox(
+            "إعادة تنشيط عامل سابق عند الحاجة:",
+            former_employees_list,
+            key="restore_emp_select",
+        )
+        if st.button("♻️ إعادة إلى العمال النشطين", key="restore_emp_btn"):
+          _set_former_status(emp_to_restore, False)
+          st.success(f"تمت إعادة {emp_to_restore} إلى قائمة العمال النشطين.")
+          st.rerun()
+      else:
+        st.info("لا يوجد عمال مسجلون كسابقين حالياً.")
+
+    st.markdown("---")
     st.subheader("Mitarbeiter löschen")
     if len(employees_list) > 0:
       emp_to_delete = st.selectbox(
@@ -2269,7 +2342,6 @@ elif page == t["p5"]:
 
     year_p5_int = int(sel_y_p5)
 
-    # جلب القيم الافتراضية من جدول employees
     emp_base_hours = {}
     try:
       res_base = (
@@ -2282,7 +2354,6 @@ elif page == t["p5"]:
     except Exception:
       pass
 
-    # جلب الساعات المحفوظة لهذا الشهر والسنة تحديداً من employee_monthly_hours
     month_saved_hours = {}
     try:
       res_m_hrs = (
@@ -2299,13 +2370,11 @@ elif page == t["p5"]:
     except Exception:
       pass
 
-    # بناء جدول لكل العمال في هذا الشهر
     monthly_rows = []
     for emp_item in employees_list:
       clean_e = str(emp_item).strip()
       if not clean_e:
         continue
-      # إذا كان الشهر محفوظاً سابقاً نأخذ قيمته، وإلا نأخذ القيمة الافتراضية من employees
       current_hrs_val = month_saved_hours.get(
           clean_e, emp_base_hours.get(clean_e, 0.0)
       )
@@ -2313,9 +2382,9 @@ elif page == t["p5"]:
           "Mitarbeiter": clean_e,
           "Soll-Stunden": round(float(current_hrs_val), 2),
           "Status": (
-              "Gespeichert"
-              if clean_e in month_saved_hours
-              else "Standard (employees)"
+              "Ehemalig"
+              if _is_former_emp(clean_e)
+              else ("Gespeichert" if clean_e in month_saved_hours else "Standard (employees)")
           ),
       })
 
