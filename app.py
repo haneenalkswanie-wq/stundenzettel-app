@@ -4517,7 +4517,6 @@ elif page == t["p15"]:
       return None
 
   def _clean_latin_text(txt: str) -> str:
-    """تحويل أي نص إلى نص لاتيني نظيف ومقروء للطباعة دون رموز مخربطة."""
     ar_map = {
         "ا": "a", "أ": "a", "إ": "i", "آ": "aa", "ب": "b", "ت": "t", "ث": "th",
         "ج": "j", "ح": "h", "خ": "kh", "د": "d", "ذ": "dh", "ر": "r", "ز": "z",
@@ -4543,8 +4542,8 @@ elif page == t["p15"]:
 
   def _group_rows_for_display(rows_list: list) -> list:
     """
-    تجميع الأماكن والأوقات والملاحظات للعامل نفسه إذا كان لديه أكثر من مكان في نفس اليوم والمدينة،
-    ليظهر كل شيء مع بعض بوضوح للعمال.
+    تجميع الأماكن والأوقات والملاحظات للعامل نفسه بحيث تظهر كل واحدة تحت الأخرى بسطر مستقل،
+    ويبقى اسم العامل صافياً بدون عدد الأماكن.
     """
     grouped_result = []
     emp_first_index = {}
@@ -4561,7 +4560,6 @@ elif page == t["p15"]:
             "ort_combined": ort_val,
             "time_combined": time_val,
             "notes_combined": note_val,
-            "places_count": 1,
         })
         continue
 
@@ -4575,12 +4573,10 @@ elif page == t["p15"]:
             "ort_steps": [ort_val] if ort_val else [],
             "time_steps": [step_time] if step_time else [],
             "note_steps": [step_note] if step_note else [],
-            "places_count": 1,
         })
       else:
         g_idx = emp_first_index[raw_emp]
         g_obj = grouped_result[g_idx]
-        g_obj["places_count"] += 1
         if ort_val:
           g_obj["ort_steps"].append(ort_val)
         if step_time:
@@ -4596,17 +4592,17 @@ elif page == t["p15"]:
         ort_steps = item.get("ort_steps", [])
         time_steps = item.get("time_steps", [])
         note_steps = item.get("note_steps", [])
+
         if len(ort_steps) > 1:
-          ort_txt = "  ➜  ".join([f"{idx_o + 1}) {o_name}" for idx_o, o_name in enumerate(ort_steps)])
+          ort_txt = "\n".join([f"{idx_o + 1}) {o_name}" for idx_o, o_name in enumerate(ort_steps)])
         else:
           ort_txt = ort_steps[0] if ort_steps else ""
 
         final_rows.append({
             "employee_name": item["employee_name"],
             "ort_combined": ort_txt,
-            "time_combined": "  |  ".join(time_steps),
-            "notes_combined": "  |  ".join(note_steps),
-            "places_count": item["places_count"],
+            "time_combined": "\n".join(time_steps),
+            "notes_combined": "\n".join(note_steps),
         })
     return final_rows
 
@@ -4632,25 +4628,28 @@ elif page == t["p15"]:
       cell_style = styles["Normal"].clone("CleanPlanCell")
       cell_style.fontName = "Helvetica"
       cell_style.fontSize = 9.5
-      cell_style.leading = 13
+      cell_style.leading = 13.5
 
       title_style = styles["Title"].clone("CleanPlanTitle")
       title_style.fontName = "Helvetica-Bold"
       title_style.fontSize = 15
+
+      def _to_pdf_lines_html(raw_s: str) -> str:
+        clean_s = _clean_latin_text(raw_s)
+        parts = clean_s.split("\n")
+        return "<br/>".join(parts)
 
       story = []
       title_txt = _clean_latin_text(f"Clean & Care GmbH - Tagesplan ({city_lbl}) | {plan_dt.isoformat()}")
       story.append(Paragraph(title_txt, title_style))
       story.append(Spacer(1, 10))
 
-      table_data = [["#", "Mitarbeiter", "Ort (Zusammen)", "Zeit", "Notiz"]]
+      table_data = [["#", "Mitarbeiter", "Ort", "Zeit", "Notiz"]]
       for idx_i, d_item in enumerate(display_rows, start=1):
         emp_val = d_item.get("employee_name") or "Offen / Nicht zugewiesen"
-        if d_item.get("places_count", 1) > 1:
-          emp_val = f"{emp_val} [{d_item['places_count']} Orte]"
-        ort_val = _clean_latin_text(d_item.get("ort_combined") or "").replace("➜", "->")
-        time_val = _clean_latin_text(d_item.get("time_combined") or "")
-        note_val = _clean_latin_text(d_item.get("notes_combined") or "")
+        ort_val = _to_pdf_lines_html(d_item.get("ort_combined") or "")
+        time_val = _to_pdf_lines_html(d_item.get("time_combined") or "")
+        note_val = _to_pdf_lines_html(d_item.get("notes_combined") or "")
 
         table_data.append([
             str(idx_i),
@@ -4660,7 +4659,7 @@ elif page == t["p15"]:
             Paragraph(note_val, cell_style),
         ])
 
-      tbl = Table(table_data, colWidths=[35, 175, 250, 170, 190], repeatRows=1)
+      tbl = Table(table_data, colWidths=[35, 170, 250, 175, 190], repeatRows=1)
       tbl.setStyle(TableStyle([
           ("BACKGROUND", (0, 0), (-1, 0), colors.HexColor("#1F4E78")),
           ("TEXTCOLOR", (0, 0), (-1, 0), colors.white),
@@ -4683,11 +4682,9 @@ elif page == t["p15"]:
       ]
       for idx_i, d_item in enumerate(display_rows, start=1):
         emp_val = d_item.get("employee_name") or "Offen"
-        if d_item.get("places_count", 1) > 1:
-          emp_val = f"{emp_val} [{d_item['places_count']} Orte]"
-        ort_val = _clean_latin_text(d_item.get("ort_combined") or "").replace("➜", "->")
-        time_val = _clean_latin_text(d_item.get("time_combined") or "")
-        note_val = _clean_latin_text(d_item.get("notes_combined") or "")
+        ort_val = _clean_latin_text(d_item.get("ort_combined") or "").replace("\n", " / ")
+        time_val = _clean_latin_text(d_item.get("time_combined") or "").replace("\n", " / ")
+        note_val = _clean_latin_text(d_item.get("notes_combined") or "").replace("\n", " / ")
         line_str = f"{idx_i}. {emp_val} | Ort: {ort_val} | Zeit: {time_val} | Notiz: {note_val}"
         lines.append(line_str)
 
@@ -4876,7 +4873,7 @@ elif page == t["p15"]:
       )
       notes_val = st.text_input(
           "ملاحظات / Notiz:",
-          placeholder="مثال: فحص غرف أو مفاتيح...",
+          placeholder="مثال: فحص غرف أو تسليم مفاتيح...",
       )
 
     submitted_plan = st.form_submit_button(f"💾 حفظ في بلان ({selected_plan_city})")
@@ -4947,7 +4944,6 @@ elif page == t["p15"]:
     city_table_data = []
     for idx_r, d_item in enumerate(grouped_display_rows, start=1):
       raw_emp = str(d_item.get("employee_name") or "").strip()
-      p_cnt = d_item.get("places_count", 1)
 
       if not raw_emp:
         emp_lbl = "⏳ لم يُحدّد بعد"
@@ -4955,8 +4951,6 @@ elif page == t["p15"]:
         emp_lbl = raw_emp
         if raw_emp in absent_on_plan_day:
           emp_lbl = f"{emp_lbl} ⚠️ ({absent_on_plan_day[raw_emp].get('type')})"
-        if p_cnt > 1:
-          emp_lbl = f"{emp_lbl}  ({p_cnt} أماكن مع بعض)"
 
       city_table_data.append({
           "#": idx_r,
