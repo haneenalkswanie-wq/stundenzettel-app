@@ -4522,9 +4522,9 @@ elif page == t["p15"]:
         "ä": "a",
         "ö": "o",
         "ü": "u",
-        "Ä": "A",
-        "Ö": "O",
-        "Ü": "U",
+        "Ä": "Ae",
+        "Ö": "Oe",
+        "Ü": "Ue",
         "ß": "ss",
     }
     ar_map = {
@@ -4849,7 +4849,7 @@ elif page == t["p15"]:
     st.warning(f"⚠️ تنبيه غياب في هذا التاريخ ({selected_plan_date.isoformat()}): {abs_names_str}")
 
   # ----------------------------------------------------------
-  # 2) إضافة مكان ووقت ضمن بلان المدينة المختارة (مع تحديد عدد العمال المطلوبين للمكان)
+  # 2) إضافة مكان ووقت ضمن بلان المدينة المختارة + تحديد عدد العمال المطلوبين
   # ----------------------------------------------------------
   st.markdown("---")
   st.subheader(f"➕ إضافة إلى بلان مدينة {selected_plan_city} — {selected_plan_date.isoformat()}")
@@ -4927,7 +4927,7 @@ elif page == t["p15"]:
           st.error(f"تعذر حفظ السطر في بلان المدينة: {exc}")
 
   # ----------------------------------------------------------
-  # 3) عرض بلان المدينة المختارة + تعيين عامل + حذف + PDF
+  # 3) جدول التاريخ المختار + تعديل عدد العمال + تعيين عامل + حذف + PDF
   # ----------------------------------------------------------
   st.markdown("---")
   st.subheader(f"📋 بلان مدينة {selected_plan_city} — {selected_plan_date.isoformat()}")
@@ -4949,6 +4949,18 @@ elif page == t["p15"]:
   if city_plan_rows:
     grouped_display_rows = _group_rows_for_display(city_plan_rows)
 
+    # حساب العدد المطلوب لكل مكان في هذا التاريخ المختار فقط
+    ort_req_map = {}
+    for r_item in city_plan_rows:
+      o_n = str(r_item.get("ort") or r_item.get("location_name") or "").strip()
+      if not o_n:
+        continue
+      try:
+        rw_int = int(r_item.get("required_workers") or 1)
+      except Exception:
+        rw_int = 1
+      ort_req_map[o_n] = rw_int
+
     city_table_data = []
     for idx_r, d_item in enumerate(grouped_display_rows, start=1):
       raw_emp = str(d_item.get("employee_name") or "").strip()
@@ -4960,14 +4972,62 @@ elif page == t["p15"]:
         if raw_emp in absent_on_plan_day:
           emp_lbl = f"{emp_lbl} ⚠️ ({absent_on_plan_day[raw_emp].get('type')})"
 
+      ort_combined_str = d_item.get("ort_combined") or ""
+      first_ort = ort_combined_str.split("\n")[0].split(")")[-1].strip() if ort_combined_str else ""
+      req_cnt_for_row = ort_req_map.get(first_ort, 1)
+
       city_table_data.append({
           "#": idx_r,
           "العامل / Mitarbeiter": emp_lbl,
-          "الأماكن / Ort": d_item.get("ort_combined") or "",
+          "الأماكن / Ort": ort_combined_str,
           "الوقت / Zeit": d_item.get("time_combined") or "",
+          "العدد المطلوب": req_cnt_for_row,
       })
 
     st.dataframe(pd.DataFrame(city_table_data), use_container_width=True, hide_index=True)
+
+    # تعديل عدد العمال المطلوبين لمكان في هذا التاريخ المختار
+    day_orts = sorted({
+        str(r.get("ort") or r.get("location_name") or "").strip()
+        for r in city_plan_rows
+        if str(r.get("ort") or r.get("location_name") or "").strip()
+    })
+    if day_orts:
+      rc1, rc2, rc3 = st.columns([2, 1.2, 1])
+      with rc1:
+        edit_req_ort = st.selectbox(
+            "تعديل عدد العمال المطلوبين لمكان في هذا التاريخ:",
+            day_orts,
+            key=f"day_edit_req_ort_{selected_plan_city}_{selected_plan_date.isoformat()}",
+        )
+      with rc2:
+        edit_req_num = st.number_input(
+            "العدد المطلوب:",
+            min_value=1,
+            max_value=50,
+            value=ort_req_map.get(edit_req_ort, 1),
+            step=1,
+            key=f"day_edit_req_num_{selected_plan_city}_{selected_plan_date.isoformat()}",
+        )
+      with rc3:
+        st.markdown("<br>", unsafe_allow_html=True)
+        if st.button(
+            "✔️ تحديث العدد",
+            key=f"day_edit_req_btn_{selected_plan_city}_{selected_plan_date.isoformat()}",
+            use_container_width=True,
+        ):
+          try:
+            for r_item in city_plan_rows:
+              o_n = str(r_item.get("ort") or r_item.get("location_name") or "").strip()
+              if o_n == edit_req_ort:
+                supabase.table("daily_plans").update({
+                    "required_workers": int(edit_req_num),
+                    "updated_at": datetime.utcnow().isoformat(),
+                }).eq("id", r_item.get("id")).execute()
+            st.success("✅ تم تحديث عدد العمال المطلوبين بنجاح.")
+            st.rerun()
+          except Exception as exc:
+            st.error(f"تعذر تحديث العدد: {exc}")
 
     pdf_bytes = _build_city_plan_pdf(selected_plan_date, selected_plan_city, city_plan_rows)
     st.download_button(
@@ -5047,120 +5107,3 @@ elif page == t["p15"]:
           st.error(f"تعذر حذف السطر: {exc}")
   else:
     st.info(f"لا توجد سطور مسجلة في بلان مدينة **{selected_plan_city}** بتاريخ {selected_plan_date.isoformat()} بعد.")
-
-  # ----------------------------------------------------------
-  # 4) جدول المكان والتاريخ وعدد العمال المطلوبين لليوم المختار وللأيام المسجلة مسبقاً
-  # ----------------------------------------------------------
-  st.markdown("---")
-  st.subheader("📚 جدول الأماكن والتاريخ وعدد العمال المطلوبين (اليوم والأيام المسجلة مسبقاً)")
-
-  try:
-    all_plans_res = (
-        supabase.table("daily_plans")
-        .select("*")
-        .order("plan_date", desc=False)
-        .execute()
-    )
-    all_plans_rows = all_plans_res.data or []
-  except Exception as exc:
-    st.error(f"تعذر قراءة سجل الخطط: {exc}")
-    all_plans_rows = []
-
-  req_c1, req_c2, req_c3 = st.columns([2, 1.2, 1])
-  with req_c1:
-    req_ort_sel = st.selectbox(
-        f"تحديد أو تحديث عدد العمال المطلوبين لمكان في {selected_plan_city}:",
-        ([""] + ort_options) if ort_options else [""],
-        key=f"req_workers_ort_sel_{selected_plan_city}",
-    )
-  with req_c2:
-    req_count_input = st.number_input(
-        "العدد المطلوب:",
-        min_value=1,
-        max_value=50,
-        value=1,
-        step=1,
-        key=f"req_workers_num_{selected_plan_city}",
-    )
-  with req_c3:
-    st.markdown("<br>", unsafe_allow_html=True)
-    if st.button("✔️ حفظ العدد", key=f"req_workers_save_{selected_plan_city}", use_container_width=True):
-      if not req_ort_sel:
-        st.warning("اختر المكان أولاً.")
-      else:
-        try:
-          matching_rows = [
-              r for r in all_plans_rows
-              if str(r.get("plan_date") or "").strip()[:10] == selected_plan_date.isoformat()
-              and str(r.get("ort") or r.get("location_name") or "").strip() == req_ort_sel
-              and (
-                  not str(r.get("city") or "").strip()
-                  or str(r.get("city") or "").strip() == selected_plan_city
-              )
-          ]
-          if matching_rows:
-            for m_row in matching_rows:
-              supabase.table("daily_plans").update({
-                  "required_workers": int(req_count_input),
-                  "updated_at": datetime.utcnow().isoformat(),
-              }).eq("id", m_row.get("id")).execute()
-          else:
-            supabase.table("daily_plans").insert({
-                "plan_date": selected_plan_date.isoformat(),
-                "city": selected_plan_city,
-                "ort": req_ort_sel,
-                "location_name": req_ort_sel,
-                "employee_name": None,
-                "time_slot": "08:00 - 12:00",
-                "required_workers": int(req_count_input),
-                "notes": "",
-                "updated_at": datetime.utcnow().isoformat(),
-            }).execute()
-          st.success(f"✅ تم حفظ العدد المطلوب ({int(req_count_input)}) للمكان ({req_ort_sel}) بتاريخ {selected_plan_date.isoformat()}.")
-          st.rerun()
-        except Exception as exc:
-          st.error(f"تعذر حفظ العدد المطلوب: {exc}")
-
-  if all_plans_rows:
-    place_date_map = {}
-    for p_row in all_plans_rows:
-      p_dt_str = str(p_row.get("plan_date") or "").strip()[:10]
-      p_ort_str = str(p_row.get("ort") or p_row.get("location_name") or "").strip()
-      if not p_dt_str or not p_ort_str:
-        continue
-      key_pair = (p_dt_str, p_ort_str)
-      req_w = p_row.get("required_workers")
-      try:
-        req_w_int = int(req_w) if req_w is not None and str(req_w).strip() != "" else 1
-      except Exception:
-        req_w_int = 1
-
-      if key_pair not in place_date_map:
-        place_date_map[key_pair] = {
-            "المكان / Ort": p_ort_str,
-            "التاريخ / Datum": p_dt_str,
-            "عدد العمال المطلوبين": req_w_int,
-        }
-      else:
-        if req_w is not None and str(req_w).strip() != "":
-          place_date_map[key_pair]["عدد العمال المطلوبين"] = req_w_int
-
-    summary_rows = [
-        place_date_map[k]
-        for k in sorted(place_date_map.keys(), key=lambda x: (x[0], x[1]))
-    ]
-    st.dataframe(pd.DataFrame(summary_rows), use_container_width=True, hide_index=True)
-
-    jump_dates = sorted({k[0] for k in place_date_map.keys()})
-    j_col1, j_col2 = st.columns([3, 1])
-    with j_col1:
-      jump_sel = st.selectbox("الانتقال السريع إلى يوم مخطط:", jump_dates, key="plan_jump_sel")
-    with j_col2:
-      st.markdown("<br>", unsafe_allow_html=True)
-      if st.button("📖 فتح هذا اليوم", key="plan_jump_btn", use_container_width=True):
-        parsed_jump = _parse_plan_iso_date(jump_sel)
-        if parsed_jump:
-          st.session_state["active_plan_date"] = parsed_jump
-          st.rerun()
-  else:
-    st.info("لا توجد أيام أو أماكن مسجلة في الدفتر السنوي حتى الآن.")
