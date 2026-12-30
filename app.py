@@ -4516,19 +4516,23 @@ elif page == t["p15"]:
     except Exception:
       return None
 
-  def _arabic_to_latin_readable(text: str) -> str:
+  def _clean_latin_text(txt: str) -> str:
+    """تحويل أي نص إلى نص لاتيني نظيف ومقروء للطباعة دون رموز مخربطة."""
     ar_map = {
         "ا": "a", "أ": "a", "إ": "i", "آ": "aa", "ب": "b", "ت": "t", "ث": "th",
         "ج": "j", "ح": "h", "خ": "kh", "د": "d", "ذ": "dh", "ر": "r", "ز": "z",
         "س": "s", "ش": "sh", "ص": "s", "ض": "d", "ط": "t", "ظ": "z", "ع": "a",
         "غ": "gh", "ف": "f", "ق": "q", "ك": "k", "ل": "l", "م": "m", "ن": "n",
         "ه": "h", "ة": "a", "و": "w", "ؤ": "w", "ي": "y", "ى": "a", "ئ": "y",
-        "ء": "'", "ً": "", "ٌ": "", "ٍ": "", "َ": "", "ُ": "", "ِ": "", "ّ": "", "ْ": "",
+        "ء": "", "ً": "", "ٌ": "", "ٍ": "", "َ": "", "ُ": "", "ِ": "", "ّ": "", "ْ": "",
         "؟": "?", "،": ",", "؛": ";", "٠": "0", "١": "1", "٢": "2", "٣": "3", "٤": "4",
         "٥": "5", "٦": "6", "٧": "7", "٨": "8", "٩": "9",
     }
+    s = str(txt or "").strip()
+    if not s:
+      return ""
     out = []
-    for ch in str(text or ""):
+    for ch in s:
       if ch in ar_map:
         out.append(ar_map[ch])
       elif ord(ch) < 128:
@@ -4537,45 +4541,10 @@ elif page == t["p15"]:
         out.append(" ")
     return " ".join("".join(out).split())
 
-  def _prepare_pdf_text(txt: str, use_arabic_font: bool = False):
-    s = str(txt or "").strip()
-    if not s:
-      return ""
-    has_arabic = any("\u0600" <= ch <= "\u06FF" for ch in s)
-    if has_arabic and use_arabic_font:
-      try:
-        import arabic_reshaper
-        from bidi.algorithm import get_display
-        reshaped = arabic_reshaper.reshape(s)
-        return get_display(reshaped)
-      except Exception:
-        return _arabic_to_latin_readable(s)
-    if has_arabic:
-      return _arabic_to_latin_readable(s)
-    try:
-      s.encode("latin-1")
-      return s
-    except Exception:
-      return "".join(ch if ord(ch) < 128 else " " for ch in s)
-
-  def _find_arabic_ttf_font():
-    import os
-    candidate_paths = [
-        "/usr/share/fonts/truetype/dejavu/DejaVuSans.ttf",
-        "/usr/share/fonts/truetype/noto/NotoNaskhArabic-Regular.ttf",
-        "/usr/share/fonts/truetype/noto/NotoSansArabic-Regular.ttf",
-        "C:/Windows/Fonts/arial.ttf",
-        "C:/Windows/Fonts/tahoma.ttf",
-    ]
-    for fp in candidate_paths:
-      if os.path.exists(fp):
-        return fp
-    return None
-
   def _group_rows_for_display(rows_list: list) -> list:
     """
-    إذا كان للعامل أكثر من مكان في نفس اليوم والمدينة، نجمع أماكنه وأوقاته وملاحظاته مع بعض بسطر واحد.
-    الأسطر التي بدون عامل أو لعامل بمكان واحد تبقى كما هي.
+    تجميع الأماكن والأوقات والملاحظات للعامل نفسه إذا كان لديه أكثر من مكان في نفس اليوم والمدينة،
+    ليظهر كل شيء مع بعض بوضوح للعمال.
     """
     grouped_result = []
     emp_first_index = {}
@@ -4596,13 +4565,16 @@ elif page == t["p15"]:
         })
         continue
 
+      step_time = f"{ort_val}: {time_val}" if (ort_val and time_val) else time_val
+      step_note = f"{ort_val}: {note_val}" if (ort_val and note_val) else note_val
+
       if raw_emp not in emp_first_index:
         emp_first_index[raw_emp] = len(grouped_result)
         grouped_result.append({
             "employee_name": raw_emp,
-            "ort_list": [ort_val] if ort_val else [],
-            "time_list": [f"{ort_val}: {time_val}" if (ort_val and time_val) else time_val] if time_val else [],
-            "notes_list": [f"{ort_val}: {note_val}" if (ort_val and note_val) else note_val] if note_val else [],
+            "ort_steps": [ort_val] if ort_val else [],
+            "time_steps": [step_time] if step_time else [],
+            "note_steps": [step_note] if step_note else [],
             "places_count": 1,
         })
       else:
@@ -4610,25 +4582,30 @@ elif page == t["p15"]:
         g_obj = grouped_result[g_idx]
         g_obj["places_count"] += 1
         if ort_val:
-          g_obj["ort_list"].append(ort_val)
-        if time_val:
-          g_obj["time_list"].append(f"{ort_val}: {time_val}" if ort_val else time_val)
-        if note_val:
-          g_obj["notes_list"].append(f"{ort_val}: {note_val}" if ort_val else note_val)
+          g_obj["ort_steps"].append(ort_val)
+        if step_time:
+          g_obj["time_steps"].append(step_time)
+        if step_note:
+          g_obj["note_steps"].append(step_note)
 
     final_rows = []
     for item in grouped_result:
       if not item.get("employee_name"):
         final_rows.append(item)
       else:
-        ort_list = item.get("ort_list", [])
-        time_list = item.get("time_list", [])
-        notes_list = item.get("notes_list", [])
+        ort_steps = item.get("ort_steps", [])
+        time_steps = item.get("time_steps", [])
+        note_steps = item.get("note_steps", [])
+        if len(ort_steps) > 1:
+          ort_txt = "  ➜  ".join([f"{idx_o + 1}) {o_name}" for idx_o, o_name in enumerate(ort_steps)])
+        else:
+          ort_txt = ort_steps[0] if ort_steps else ""
+
         final_rows.append({
             "employee_name": item["employee_name"],
-            "ort_combined": "  +  ".join(ort_list),
-            "time_combined": "  |  ".join(time_list),
-            "notes_combined": "  |  ".join(notes_list),
+            "ort_combined": ort_txt,
+            "time_combined": "  |  ".join(time_steps),
+            "notes_combined": "  |  ".join(note_steps),
             "places_count": item["places_count"],
         })
     return final_rows
@@ -4640,23 +4617,7 @@ elif page == t["p15"]:
       from reportlab.lib import colors
       from reportlab.lib.pagesizes import A4, landscape
       from reportlab.lib.styles import getSampleStyleSheet
-      from reportlab.pdfbase import pdfmetrics
-      from reportlab.pdfbase.ttfonts import TTFont
       from reportlab.platypus import Paragraph, SimpleDocTemplate, Spacer, Table, TableStyle
-
-      font_name_regular = "Helvetica"
-      font_name_bold = "Helvetica-Bold"
-      use_ar_font = False
-
-      ttf_path = _find_arabic_ttf_font()
-      if ttf_path:
-        try:
-          pdfmetrics.registerFont(TTFont("CustomPlanFont", ttf_path))
-          font_name_regular = "CustomPlanFont"
-          font_name_bold = "CustomPlanFont"
-          use_ar_font = True
-        except Exception:
-          use_ar_font = False
 
       buf = BytesIO()
       doc = SimpleDocTemplate(
@@ -4668,51 +4629,43 @@ elif page == t["p15"]:
           rightMargin=24,
       )
       styles = getSampleStyleSheet()
-      normal_style = styles["Normal"].clone("PlanCellStyle")
-      normal_style.fontName = font_name_regular
-      normal_style.fontSize = 9
-      normal_style.leading = 13
+      cell_style = styles["Normal"].clone("CleanPlanCell")
+      cell_style.fontName = "Helvetica"
+      cell_style.fontSize = 9.5
+      cell_style.leading = 13
 
-      title_style = styles["Title"].clone("PlanTitleStyle")
-      title_style.fontName = font_name_bold
+      title_style = styles["Title"].clone("CleanPlanTitle")
+      title_style.fontName = "Helvetica-Bold"
       title_style.fontSize = 15
 
       story = []
-      title_raw = f"Clean & Care GmbH - Tagesplan ({city_lbl}) | {plan_dt.isoformat()}"
-      story.append(Paragraph(_prepare_pdf_text(title_raw, use_ar_font), title_style))
+      title_txt = _clean_latin_text(f"Clean & Care GmbH - Tagesplan ({city_lbl}) | {plan_dt.isoformat()}")
+      story.append(Paragraph(title_txt, title_style))
       story.append(Spacer(1, 10))
 
-      header_row = [
-          Paragraph(_prepare_pdf_text("#", use_ar_font), normal_style),
-          Paragraph(_prepare_pdf_text("Mitarbeiter", use_ar_font), normal_style),
-          Paragraph(_prepare_pdf_text("Ort (Zusammen)", use_ar_font), normal_style),
-          Paragraph(_prepare_pdf_text("Zeit", use_ar_font), normal_style),
-          Paragraph(_prepare_pdf_text("Notiz", use_ar_font), normal_style),
-      ]
-      table_data = [header_row]
-
+      table_data = [["#", "Mitarbeiter", "Ort (Zusammen)", "Zeit", "Notiz"]]
       for idx_i, d_item in enumerate(display_rows, start=1):
         emp_val = d_item.get("employee_name") or "Offen / Nicht zugewiesen"
         if d_item.get("places_count", 1) > 1:
-          emp_val = f"{emp_val} ({d_item['places_count']} Orte)"
-        ort_val = d_item.get("ort_combined") or ""
-        time_val = d_item.get("time_combined") or ""
-        note_val = d_item.get("notes_combined") or ""
+          emp_val = f"{emp_val} [{d_item['places_count']} Orte]"
+        ort_val = _clean_latin_text(d_item.get("ort_combined") or "").replace("➜", "->")
+        time_val = _clean_latin_text(d_item.get("time_combined") or "")
+        note_val = _clean_latin_text(d_item.get("notes_combined") or "")
 
         table_data.append([
-            Paragraph(_prepare_pdf_text(str(idx_i), use_ar_font), normal_style),
-            Paragraph(_prepare_pdf_text(emp_val, use_ar_font), normal_style),
-            Paragraph(_prepare_pdf_text(ort_val, use_ar_font), normal_style),
-            Paragraph(_prepare_pdf_text(time_val, use_ar_font), normal_style),
-            Paragraph(_prepare_pdf_text(note_val, use_ar_font), normal_style),
+            str(idx_i),
+            Paragraph(_clean_latin_text(emp_val), cell_style),
+            Paragraph(ort_val, cell_style),
+            Paragraph(time_val, cell_style),
+            Paragraph(note_val, cell_style),
         ])
 
-      tbl = Table(table_data, colWidths=[35, 165, 235, 165, 220], repeatRows=1)
+      tbl = Table(table_data, colWidths=[35, 175, 250, 170, 190], repeatRows=1)
       tbl.setStyle(TableStyle([
           ("BACKGROUND", (0, 0), (-1, 0), colors.HexColor("#1F4E78")),
           ("TEXTCOLOR", (0, 0), (-1, 0), colors.white),
-          ("FONTNAME", (0, 0), (-1, 0), font_name_bold),
-          ("FONTSIZE", (0, 0), (-1, -1), 9),
+          ("FONTNAME", (0, 0), (-1, 0), "Helvetica-Bold"),
+          ("FONTSIZE", (0, 0), (-1, -1), 9.5),
           ("GRID", (0, 0), (-1, -1), 0.5, colors.grey),
           ("ROWBACKGROUNDS", (0, 1), (-1, -1), [colors.white, colors.HexColor("#F4F6F9")]),
           ("VALIGN", (0, 0), (-1, -1), "MIDDLE"),
@@ -4724,22 +4677,19 @@ elif page == t["p15"]:
       return buf.getvalue()
     except Exception:
       lines = [
-          f"Clean & Care GmbH - Tagesplan ({city_lbl}) | {plan_dt.isoformat()}",
+          _clean_latin_text(f"Clean & Care GmbH - Tagesplan ({city_lbl}) | {plan_dt.isoformat()}"),
           "Am Messezentrum 6, 5020 Salzburg",
           "-" * 75,
       ]
       for idx_i, d_item in enumerate(display_rows, start=1):
         emp_val = d_item.get("employee_name") or "Offen"
         if d_item.get("places_count", 1) > 1:
-          emp_val = f"{emp_val} ({d_item['places_count']} Orte)"
-        ort_val = d_item.get("ort_combined") or ""
-        time_val = d_item.get("time_combined") or ""
-        note_val = d_item.get("notes_combined") or ""
-        line_str = (
-            f"{idx_i}. Mitarbeiter: {emp_val} | Ort: {ort_val} "
-            f"| Zeit: {time_val} | Notiz: {note_val}"
-        )
-        lines.append(_prepare_pdf_text(line_str, False))
+          emp_val = f"{emp_val} [{d_item['places_count']} Orte]"
+        ort_val = _clean_latin_text(d_item.get("ort_combined") or "").replace("➜", "->")
+        time_val = _clean_latin_text(d_item.get("time_combined") or "")
+        note_val = _clean_latin_text(d_item.get("notes_combined") or "")
+        line_str = f"{idx_i}. {emp_val} | Ort: {ort_val} | Zeit: {time_val} | Notiz: {note_val}"
+        lines.append(line_str)
 
       def _esc_pdf(s: str) -> str:
         return s.replace("\\", "\\\\").replace("(", "\\(").replace(")", "\\)")
@@ -4925,8 +4875,8 @@ elif page == t["p15"]:
           placeholder="مثال: 08:00 - 12:00 أو 09:30",
       )
       notes_val = st.text_input(
-          "ملاحظات / Notiz (بالعربي):",
-          placeholder="مثال: فحص غرف أو تسليم مفاتيح...",
+          "ملاحظات / Notiz:",
+          placeholder="مثال: فحص غرف أو مفاتيح...",
       )
 
     submitted_plan = st.form_submit_button(f"💾 حفظ في بلان ({selected_plan_city})")
@@ -4972,10 +4922,10 @@ elif page == t["p15"]:
           st.error(f"تعذر حفظ السطر في بلان المدينة: {exc}")
 
   # ----------------------------------------------------------
-  # 3) عرض بلان المدينة المختارة فقط + تجميع أماكن العامل المتكرر + إضافة/تعديل ملاحظات بعد الحفظ + تعيين عامل + حذف + PDF
+  # 3) عرض بلان المدينة المختارة بشكل مبسط وواضح للعمال + ملاحظات + تعيين عامل + حذف + PDF
   # ----------------------------------------------------------
   st.markdown("---")
-  st.subheader(f"📋 بلان مدينة {selected_plan_city} المستقل — {selected_plan_date.isoformat()}")
+  st.subheader(f"📋 بلان مدينة {selected_plan_city} — {selected_plan_date.isoformat()}")
 
   try:
     day_res = (
@@ -5006,7 +4956,7 @@ elif page == t["p15"]:
         if raw_emp in absent_on_plan_day:
           emp_lbl = f"{emp_lbl} ⚠️ ({absent_on_plan_day[raw_emp].get('type')})"
         if p_cnt > 1:
-          emp_lbl = f"{emp_lbl} 📌 ({p_cnt} أماكن مع بعض)"
+          emp_lbl = f"{emp_lbl}  ({p_cnt} أماكن مع بعض)"
 
       city_table_data.append({
           "#": idx_r,
@@ -5045,7 +4995,7 @@ elif page == t["p15"]:
 
     with nt_c2:
       updated_note_input = st.text_input(
-          "نص الملاحظة (بالعربي):",
+          "نص الملاحظة:",
           value=current_note_val,
           placeholder="اكتب ملاحظتكِ هنا بعد الحفظ...",
           key=f"city_note_txt_{selected_plan_city}_{target_note_row.get('id')}",
