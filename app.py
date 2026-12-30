@@ -4517,6 +4517,16 @@ elif page == t["p15"]:
       return None
 
   def _clean_latin_text(txt: str) -> str:
+    """تنظيف النص وتحويل حروف Umlaut وß لتطبع بوضوح في PDF دون مشاكل."""
+    umlaut_map = {
+        "ä": "ae",
+        "ö": "oe",
+        "ü": "ue",
+        "Ä": "Ae",
+        "Ö": "Oe",
+        "Ü": "Ue",
+        "ß": "ss",
+    }
     ar_map = {
         "ا": "a", "أ": "a", "إ": "i", "آ": "aa", "ب": "b", "ت": "t", "ث": "th",
         "ج": "j", "ح": "h", "خ": "kh", "د": "d", "ذ": "dh", "ر": "r", "ز": "z",
@@ -4532,7 +4542,9 @@ elif page == t["p15"]:
       return ""
     out = []
     for ch in s:
-      if ch in ar_map:
+      if ch in umlaut_map:
+        out.append(umlaut_map[ch])
+      elif ch in ar_map:
         out.append(ar_map[ch])
       elif ord(ch) < 128:
         out.append(ch)
@@ -4542,7 +4554,7 @@ elif page == t["p15"]:
 
   def _group_rows_for_display(rows_list: list) -> list:
     """
-    تجميع الأماكن والأوقات والملاحظات للعامل نفسه بحيث تظهر كل واحدة تحت الأخرى بسطر مستقل،
+    تجميع الأماكن والأوقات للعامل نفسه بحيث تظهر كل واحدة تحت الأخرى بسطر مستقل،
     ويبقى اسم العامل صافياً بدون عدد الأماكن.
     """
     grouped_result = []
@@ -4552,19 +4564,16 @@ elif page == t["p15"]:
       raw_emp = str(r_item.get("employee_name") or "").strip()
       ort_val = str(r_item.get("ort") or r_item.get("location_name") or "").strip()
       time_val = str(r_item.get("time_slot") or "").strip()
-      note_val = str(r_item.get("notes") or "").strip()
 
       if not raw_emp:
         grouped_result.append({
             "employee_name": "",
             "ort_combined": ort_val,
             "time_combined": time_val,
-            "notes_combined": note_val,
         })
         continue
 
       step_time = f"{ort_val}: {time_val}" if (ort_val and time_val) else time_val
-      step_note = f"{ort_val}: {note_val}" if (ort_val and note_val) else note_val
 
       if raw_emp not in emp_first_index:
         emp_first_index[raw_emp] = len(grouped_result)
@@ -4572,7 +4581,6 @@ elif page == t["p15"]:
             "employee_name": raw_emp,
             "ort_steps": [ort_val] if ort_val else [],
             "time_steps": [step_time] if step_time else [],
-            "note_steps": [step_note] if step_note else [],
         })
       else:
         g_idx = emp_first_index[raw_emp]
@@ -4581,8 +4589,6 @@ elif page == t["p15"]:
           g_obj["ort_steps"].append(ort_val)
         if step_time:
           g_obj["time_steps"].append(step_time)
-        if step_note:
-          g_obj["note_steps"].append(step_note)
 
     final_rows = []
     for item in grouped_result:
@@ -4591,7 +4597,6 @@ elif page == t["p15"]:
       else:
         ort_steps = item.get("ort_steps", [])
         time_steps = item.get("time_steps", [])
-        note_steps = item.get("note_steps", [])
 
         if len(ort_steps) > 1:
           ort_txt = "\n".join([f"{idx_o + 1}) {o_name}" for idx_o, o_name in enumerate(ort_steps)])
@@ -4602,7 +4607,6 @@ elif page == t["p15"]:
             "employee_name": item["employee_name"],
             "ort_combined": ort_txt,
             "time_combined": "\n".join(time_steps),
-            "notes_combined": "\n".join(note_steps),
         })
     return final_rows
 
@@ -4645,22 +4649,20 @@ elif page == t["p15"]:
       story.append(Paragraph(title_txt, title_style))
       story.append(Spacer(1, 10))
 
-      table_data = [["#", "Mitarbeiter", "Ort", "Zeit", "Notiz"]]
+      table_data = [["#", "Mitarbeiter", "Ort", "Zeit"]]
       for idx_i, d_item in enumerate(display_rows, start=1):
         emp_val = d_item.get("employee_name") or "Offen / Nicht zugewiesen"
         ort_xml = _lines_to_xml_br(d_item.get("ort_combined") or "")
         time_xml = _lines_to_xml_br(d_item.get("time_combined") or "")
-        note_xml = _lines_to_xml_br(d_item.get("notes_combined") or "")
 
         table_data.append([
             str(idx_i),
             Paragraph(escape(_clean_latin_text(emp_val)), cell_style),
             Paragraph(ort_xml, cell_style),
             Paragraph(time_xml, cell_style),
-            Paragraph(note_xml, cell_style),
         ])
 
-      tbl = Table(table_data, colWidths=[35, 165, 290, 175, 155], repeatRows=1)
+      tbl = Table(table_data, colWidths=[40, 210, 320, 250], repeatRows=1)
       tbl.setStyle(TableStyle([
           ("BACKGROUND", (0, 0), (-1, 0), colors.HexColor("#1F4E78")),
           ("TEXTCOLOR", (0, 0), (-1, 0), colors.white),
@@ -4685,8 +4687,7 @@ elif page == t["p15"]:
         emp_val = d_item.get("employee_name") or "Offen"
         ort_val = _clean_latin_text(d_item.get("ort_combined") or "").replace("\n", " / ")
         time_val = _clean_latin_text(d_item.get("time_combined") or "").replace("\n", " / ")
-        note_val = _clean_latin_text(d_item.get("notes_combined") or "").replace("\n", " / ")
-        line_str = f"{idx_i}. {emp_val} | Ort: {ort_val} | Zeit: {time_val} | Notiz: {note_val}"
+        line_str = f"{idx_i}. {emp_val} | Ort: {ort_val} | Zeit: {time_val}"
         lines.append(line_str)
 
       def _esc_pdf(s: str) -> str:
@@ -4837,7 +4838,7 @@ elif page == t["p15"]:
     st.warning(f"⚠️ تنبيه غياب في هذا التاريخ ({selected_plan_date.isoformat()}): {abs_names_str}")
 
   # ----------------------------------------------------------
-  # 2) إضافة مكان ووقت ضمن بلان المدينة المختارة (بدون إضافة يدوية، والعامل اختياري)
+  # 2) إضافة مكان ووقت ضمن بلان المدينة المختارة (العامل اختياري)
   # ----------------------------------------------------------
   st.markdown("---")
   st.subheader(f"➕ إضافة إلى بلان مدينة {selected_plan_city} — {selected_plan_date.isoformat()}")
@@ -4863,10 +4864,6 @@ elif page == t["p15"]:
           "الوقت / Zeit:",
           value="08:00 - 12:00",
           placeholder="مثال: 08:00 - 12:00 أو 09:30",
-      )
-      notes_val = st.text_input(
-          "ملاحظات / Notiz:",
-          placeholder="مثال: فحص غرف أو تسليم مفاتيح...",
       )
 
     submitted_plan = st.form_submit_button(f"💾 حفظ في بلان ({selected_plan_city})")
@@ -4898,7 +4895,7 @@ elif page == t["p15"]:
               "location_name": final_ort,
               "employee_name": final_emp if final_emp else None,
               "time_slot": final_time,
-              "notes": (notes_val or "").strip(),
+              "notes": "",
               "updated_at": datetime.utcnow().isoformat(),
           }).execute()
           emp_msg = final_emp if final_emp else "بدون عامل (يُحدّد لاحقاً)"
@@ -4948,7 +4945,6 @@ elif page == t["p15"]:
           "العامل / Mitarbeiter": emp_lbl,
           "الأماكن / Ort": d_item.get("ort_combined") or "",
           "الوقت / Zeit": d_item.get("time_combined") or "",
-          "ملاحظات / Notiz": d_item.get("notes_combined") or "",
       })
 
     st.dataframe(pd.DataFrame(city_table_data), use_container_width=True, hide_index=True)
