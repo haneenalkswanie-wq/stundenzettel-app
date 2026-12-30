@@ -320,14 +320,14 @@ def build_report_data(yesterday_dt: datetime) -> dict:
           )
 
         if net_slot > 0:
-          place_label = ort if ort else "Ort nicht angegeben"
+          place_label = ort if ort else "Ort fehlt"
           place_y_hours[place_label] = round(
               place_y_hours[place_label] + net_slot, 2
           )
           mapped_city = (
               place_to_city.get(place_label.lower())
               or emp_to_city.get(emp)
-              or "Nicht angegeben"
+              or "Ohne Stadt"
           )
           city_y_hours[mapped_city] = round(
               city_y_hours[mapped_city] + net_slot, 2
@@ -341,10 +341,10 @@ def build_report_data(yesterday_dt: datetime) -> dict:
     )
 
     if is_yesterday and not has_any_slot and fallback_total > 0:
-      place_y_hours["Ort nicht angegeben"] = round(
-          place_y_hours["Ort nicht angegeben"] + fallback_total, 2
+      place_y_hours["Ort fehlt"] = round(
+          place_y_hours["Ort fehlt"] + fallback_total, 2
       )
-      mapped_city = emp_to_city.get(emp) or "Nicht angegeben"
+      mapped_city = emp_to_city.get(emp) or "Ohne Stadt"
       city_y_hours[mapped_city] = round(
           city_y_hours[mapped_city] + fallback_total, 2
       )
@@ -388,7 +388,7 @@ def build_report_data(yesterday_dt: datetime) -> dict:
 
         if slot_hrs > 0:
           y_trains_hours = round(y_trains_hours + slot_hrs, 2)
-          mapped_city = emp_to_city.get(emp) or "Nicht angegeben"
+          mapped_city = emp_to_city.get(emp) or "Ohne Stadt"
           city_y_hours[mapped_city] = round(
               city_y_hours[mapped_city] + slot_hrs, 2
           )
