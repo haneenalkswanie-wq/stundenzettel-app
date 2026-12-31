@@ -192,9 +192,9 @@ def build_emp_info_maps(url: str, key: str) -> tuple[dict[str, str], set[str]]:
       )
       status = clean_str(r.get("status")).lower()
       if emp and city:
-        emp_city[emp] = city
+        emp_city[emp.lower()] = city
       if emp and status in ("ehemalig", "former", "inactive"):
-        former_emps.add(emp)
+        former_emps.add(emp.lower())
   return emp_city, former_emps
 
 
@@ -271,6 +271,14 @@ def build_report_data(yesterday_dt: datetime, allowed_cities: set[str]) -> dict:
       return True
     return clean_str(city_name).lower() in allowed_cities
 
+  def get_emp_city(emp_name: str) -> str:
+    return emp_to_city.get(clean_str(emp_name).lower(), "")
+
+  def is_former_emp(emp_name: str) -> bool:
+    return clean_str(emp_name).lower() in former_emps
+
+  allowed_emps: set[str] = set()
+
   prev_month_recs_daily: list[tuple[str, dict]] = []
   prev_month_recs_trains: list[tuple[str, dict]] = []
   if y_day <= 14:
@@ -300,7 +308,7 @@ def build_report_data(yesterday_dt: datetime, allowed_cities: set[str]) -> dict:
   anomalies: list[str] = []
 
   for emp, rec in daily_month_recs:
-    if emp in former_emps:
+    if is_former_emp(emp):
       continue
 
     d_num = rec["_day"]
@@ -308,6 +316,7 @@ def build_report_data(yesterday_dt: datetime, allowed_cities: set[str]) -> dict:
 
     row_total_allowed = 0.0
     has_any_slot = False
+    emp_base_city = get_emp_city(emp)
 
     for slot in range(1, 5):
       ort = clean_str(rec.get(f"Ort {slot}"))
@@ -328,15 +337,17 @@ def build_report_data(yesterday_dt: datetime, allowed_cities: set[str]) -> dict:
       if ort or has_b or has_e or has_p:
         has_any_slot = True
 
-      place_label = ort if ort else "Ort fehlt"
+      place_label = ort if ort else "Ort nicht angegeben"
       mapped_city = (
           place_to_city.get(place_label.lower())
-          or emp_to_city.get(emp)
-          or "Ohne Stadt"
+          or emp_base_city
+          or "Nicht angegeben"
       )
 
       if not is_city_allowed(mapped_city):
         continue
+
+      allowed_emps.add(emp)
 
       if is_yesterday:
         if time_err:
@@ -367,16 +378,17 @@ def build_report_data(yesterday_dt: datetime, allowed_cities: set[str]) -> dict:
       row_total_allowed += net_slot
 
     fallback_total = to_float(rec.get("Gesamtstunden"))
-    emp_city_fallback = emp_to_city.get(emp) or "Ohne Stadt"
+    emp_city_fallback = emp_base_city or "Nicht angegeben"
     if (
         not has_any_slot
         and fallback_total > 0
         and is_city_allowed(emp_city_fallback)
     ):
+      allowed_emps.add(emp)
       row_total_allowed = round(fallback_total, 2)
       if is_yesterday:
-        place_y_hours["Ort fehlt"] = round(
-            place_y_hours["Ort fehlt"] + fallback_total, 2
+        place_y_hours["Ort nicht angegeben"] = round(
+            place_y_hours["Ort nicht angegeben"] + fallback_total, 2
         )
         city_y_hours[emp_city_fallback] = round(
             city_y_hours[emp_city_fallback] + fallback_total, 2
@@ -388,13 +400,14 @@ def build_report_data(yesterday_dt: datetime, allowed_cities: set[str]) -> dict:
         emp_y_daily[emp] = round(emp_y_daily[emp] + row_total_allowed, 2)
 
   for emp, rec in trains_month_recs:
-    if emp in former_emps:
+    if is_former_emp(emp):
       continue
 
-    mapped_city = emp_to_city.get(emp) or "Ohne Stadt"
+    mapped_city = get_emp_city(emp) or "Nicht angegeben"
     if not is_city_allowed(mapped_city):
       continue
 
+    allowed_emps.add(emp)
     d_num = rec["_day"]
     is_yesterday = d_num == y_day
 
@@ -444,17 +457,18 @@ def build_report_data(yesterday_dt: datetime, allowed_cities: set[str]) -> dict:
       if is_yesterday:
         emp_y_trains[emp] = round(emp_y_trains[emp] + effective_zug_hrs, 2)
 
+  candidate_emps = (
+      set(emp_y_daily.keys())
+      | set(emp_y_trains.keys())
+      | set(emp_m_daily.keys())
+      | set(emp_m_trains.keys())
+      | set(max_hours_map.keys())
+  )
   all_emps = sorted(
       e
-      for e in (
-          set(emp_y_daily.keys())
-          | set(emp_y_trains.keys())
-          | set(emp_m_daily.keys())
-          | set(emp_m_trains.keys())
-          | set(max_hours_map.keys())
-      )
-      if e not in former_emps
-      and is_city_allowed(emp_to_city.get(e) or "Ohne Stadt")
+      for e in candidate_emps
+      if not is_former_emp(e)
+      and (e in allowed_emps or is_city_allowed(get_emp_city(e)))
   )
 
   y_active_emps: list[tuple[str, float]] = []
@@ -480,33 +494,17 @@ def build_report_data(yesterday_dt: datetime, allowed_cities: set[str]) -> dict:
     while cur <= end_dt:
       if cur.year == y_year and cur.month == y_month_int:
         for emp_n, r in daily_month_recs:
-          if (
-              r["_day"] == cur.day
-              and emp_n not in former_emps
-              and is_city_allowed(emp_to_city.get(emp_n) or "Ohne Stadt")
-          ):
+          if r["_day"] == cur.day and emp_n in all_emps:
             total += to_float(r.get("Gesamtstunden"))
         for emp_n, r in trains_month_recs:
-          if (
-              r["_day"] == cur.day
-              and emp_n not in former_emps
-              and is_city_allowed(emp_to_city.get(emp_n) or "Ohne Stadt")
-          ):
+          if r["_day"] == cur.day and emp_n in all_emps:
             total += to_float(r.get("Gesamtstunden"))
       else:
         for emp_n, r in prev_month_recs_daily:
-          if (
-              r["_day"] == cur.day
-              and emp_n not in former_emps
-              and is_city_allowed(emp_to_city.get(emp_n) or "Ohne Stadt")
-          ):
+          if r["_day"] == cur.day and not is_former_emp(emp_n) and is_city_allowed(get_emp_city(emp_n)):
             total += to_float(r.get("Gesamtstunden"))
         for emp_n, r in prev_month_recs_trains:
-          if (
-              r["_day"] == cur.day
-              and emp_n not in former_emps
-              and is_city_allowed(emp_to_city.get(emp_n) or "Ohne Stadt")
-          ):
+          if r["_day"] == cur.day and not is_former_emp(emp_n) and is_city_allowed(get_emp_city(emp_n)):
             total += to_float(r.get("Gesamtstunden"))
       cur += timedelta(days=1)
     return round(total, 2)
