@@ -403,14 +403,15 @@ def build_report_data(yesterday_dt: datetime, allowed_cities: set[str]) -> dict:
     if is_former_emp(emp):
       continue
 
-    mapped_city = get_emp_city(emp) or "Nicht angegeben"
-    if not is_city_allowed(mapped_city):
+    emp_city = get_emp_city(emp)
+    mapped_city = emp_city or "Nicht angegeben"
+    if emp_city and not is_city_allowed(emp_city):
       continue
 
     allowed_emps.add(emp)
     d_num = rec["_day"]
     is_yesterday = d_num == y_day
-
+      
     row_train_hrs = 0.0
     for slot in range(1, 6):
       zug = clean_str(rec.get(f"Zug {slot}"))
